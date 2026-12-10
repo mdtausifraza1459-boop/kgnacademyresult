@@ -375,7 +375,7 @@ teacherRouter.get('/marks', (req: AuthedRequest, res) => {
 
 teacherRouter.post('/marks/save', (req: AuthedRequest, res) => {
   const teacherId = req.auth!.teacherId;
-  const { examinationId, classId, subjectId, mode, entries } = req.body ?? {};
+  const { examinationId, classId, subjectId, mode, entries, maxMarks, passingMarks } = req.body ?? {};
   // Teachers can ONLY save as DRAFT or SUBMITTED — NEVER APPROVED or PUBLISHED!
   const targetStatus: 'DRAFT' | 'SUBMITTED' = mode === 'SUBMIT' ? 'SUBMITTED' : 'DRAFT';
   const examId = Number(examinationId);
@@ -392,7 +392,7 @@ teacherRouter.post('/marks/save', (req: AuthedRequest, res) => {
   }
 
   try {
-    const savedCount = runTransaction((db) => {
+    const result = runTransaction((db) => {
       const exam = db
         .prepare(`SELECT id, academic_session_id, status FROM examinations WHERE id = ?`)
         .get(examId) as { id: number; academic_session_id: number; status: string } | undefined;
@@ -412,18 +412,83 @@ teacherRouter.post('/marks/save', (req: AuthedRequest, res) => {
 
       const subjCfg = (db
         .prepare(
-          `SELECT max_marks, passing_marks FROM examination_subjects
+          `SELECT max_marks, passing_marks, is_optional FROM examination_subjects
            WHERE examination_id = ? AND class_id = ? AND subject_id = ?`
         )
         .get(examId, cid, subId) ||
         db
-          .prepare(`SELECT max_marks, passing_marks FROM class_subjects WHERE class_id = ? AND subject_id = ?`)
+          .prepare(`SELECT max_marks, passing_marks, is_optional FROM class_subjects WHERE class_id = ? AND subject_id = ?`)
           .get(cid, subId) ||
         db
-          .prepare(`SELECT default_max_marks AS max_marks, default_passing_marks AS passing_marks FROM subjects WHERE id = ?`)
-          .get(subId)) as { max_marks: number; passing_marks: number } | undefined;
+          .prepare(`SELECT default_max_marks AS max_marks, default_passing_marks AS passing_marks, is_optional FROM subjects WHERE id = ?`)
+          .get(subId)) as { max_marks: number; passing_marks: number; is_optional: number } | undefined;
 
       if (!subjCfg) throw new Error('VALIDATION:Subject configuration not found.');
+
+      let effectiveMax = subjCfg.max_marks;
+      if (maxMarks !== undefined && maxMarks !== null && String(maxMarks).trim() !== '') {
+        const parsedMax = Number(maxMarks);
+        if (!Number.isFinite(parsedMax) || parsedMax <= 0 || parsedMax > 100000) {
+          throw new Error('VALIDATION:Maximum marks must be a positive number up to 100000.');
+        }
+        effectiveMax = roundPercentage(parsedMax);
+      }
+
+      // Inspect non-absent marks so any value uploaded by the teacher is accepted without a 0-100 cap
+      let highestEntered = 0;
+      for (const entry of entries) {
+        if (Boolean(entry?.isAbsent)) continue;
+        const rawVal = entry?.marksObtained;
+        if (rawVal === null || rawVal === undefined || rawVal === '') continue;
+        const marksVal = Number(rawVal);
+        if (!Number.isFinite(marksVal) || marksVal < 0 || marksVal > 100000) {
+          throw new Error('VALIDATION:Marks obtained must be 0 or greater (up to 100000).');
+        }
+        if (marksVal > highestEntered) highestEntered = marksVal;
+      }
+
+      if (highestEntered > effectiveMax) {
+        effectiveMax = roundPercentage(highestEntered);
+      }
+
+      let effectivePassing = subjCfg.passing_marks;
+      if (passingMarks !== undefined && passingMarks !== null && String(passingMarks).trim() !== '') {
+        const parsedPass = Number(passingMarks);
+        if (!Number.isFinite(parsedPass) || parsedPass < 0 || parsedPass > effectiveMax) {
+          throw new Error(`VALIDATION:Passing marks must be between 0 and ${effectiveMax}.`);
+        }
+        effectivePassing = roundPercentage(parsedPass);
+      } else if (effectiveMax !== subjCfg.max_marks) {
+        const ratio = subjCfg.max_marks > 0 ? subjCfg.passing_marks / subjCfg.max_marks : 0.33;
+        effectivePassing = Math.min(effectiveMax, Math.round(effectiveMax * ratio));
+      } else if (effectivePassing > effectiveMax) {
+        effectivePassing = effectiveMax;
+      }
+
+      if (effectiveMax !== subjCfg.max_marks || effectivePassing !== subjCfg.passing_marks) {
+        db.prepare(
+          `INSERT INTO examination_subjects (examination_id, class_id, subject_id, max_marks, passing_marks, is_optional)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (examination_id, class_id, subject_id) DO UPDATE SET
+             max_marks = excluded.max_marks,
+             passing_marks = excluded.passing_marks`
+        ).run(examId, cid, subId, effectiveMax, effectivePassing, subjCfg.is_optional ? 1 : 0);
+
+        db.prepare(
+          `UPDATE marks
+           SET max_marks = ?, passing_marks = ?, updated_at = ?
+           WHERE examination_id = ? AND academic_session_id = ? AND class_id = ? AND subject_id = ?
+             AND status IN ('DRAFT', 'SUBMITTED')`
+        ).run(
+          effectiveMax,
+          effectivePassing,
+          new Date().toISOString(),
+          examId,
+          exam.academic_session_id,
+          cid,
+          subId
+        );
+      }
 
       const nowIso = new Date().toISOString();
       let count = 0;
@@ -435,6 +500,8 @@ teacherRouter.post('/marks/save', (req: AuthedRequest, res) => {
           entered_by, submitted_at, remarks, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (student_id, subject_id, examination_id, academic_session_id) DO UPDATE SET
+          max_marks = excluded.max_marks,
+          passing_marks = excluded.passing_marks,
           marks_obtained = excluded.marks_obtained,
           is_absent = excluded.is_absent,
           status = excluded.status,
@@ -454,8 +521,8 @@ teacherRouter.post('/marks/save', (req: AuthedRequest, res) => {
           continue;
         }
         const marksVal = isAbsent ? 0 : Number(rawVal);
-        if (!Number.isFinite(marksVal) || marksVal < 0 || marksVal > subjCfg.max_marks) {
-          throw new Error(`VALIDATION:Marks must be between 0 and ${subjCfg.max_marks}.`);
+        if (!Number.isFinite(marksVal) || marksVal < 0 || marksVal > effectiveMax) {
+          throw new Error(`VALIDATION:Marks must be between 0 and ${effectiveMax}.`);
         }
 
         const enroll = db
@@ -493,8 +560,8 @@ teacherRouter.post('/marks/save', (req: AuthedRequest, res) => {
           exam.academic_session_id,
           cid,
           enroll.section_id,
-          subjCfg.max_marks,
-          subjCfg.passing_marks,
+          effectiveMax,
+          effectivePassing,
           roundPercentage(marksVal),
           isAbsent ? 1 : 0,
           targetStatus,
@@ -506,7 +573,7 @@ teacherRouter.post('/marks/save', (req: AuthedRequest, res) => {
         count += 1;
       }
 
-      return count;
+      return { count, maxMarks: effectiveMax, passingMarks: effectivePassing };
     });
 
     logActivity({
@@ -516,11 +583,17 @@ teacherRouter.post('/marks/save', (req: AuthedRequest, res) => {
       action: targetStatus === 'SUBMITTED' ? 'TEACHER_SUBMIT_MARKS' : 'TEACHER_SAVE_DRAFT',
       entityType: 'marks',
       entityId: `${examId}:${cid}:${subId}`,
-      summary: `Teacher ${req.auth!.username} saved ${savedCount} mark(s) as ${targetStatus}.`,
+      summary: `Teacher ${req.auth!.username} saved ${result.count} mark(s) (Max ${result.maxMarks}) as ${targetStatus}.`,
       ipAddress: getClientIp(req),
     });
 
-    res.json({ ok: true, savedCount, status: targetStatus });
+    res.json({
+      ok: true,
+      savedCount: result.count,
+      status: targetStatus,
+      maxMarks: result.maxMarks,
+      passingMarks: result.passingMarks,
+    });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : '';
     if (msg.startsWith('FORBIDDEN:')) {

@@ -544,6 +544,7 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                 <tr>
                   <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Student Name</th>
                   <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Father&apos;s Name</th>
+                  <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Phone</th>
                   <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Class</th>
                   <th className="px-4 py-3 text-right font-semibold whitespace-nowrap">Roll Number</th>
                   <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Admission Number</th>
@@ -576,6 +577,9 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                     </td>
                     <td className="px-4 py-2.5 text-slate-600 whitespace-nowrap">
                       {st.guardian_name || '—'}
+                    </td>
+                    <td className="px-4 py-2.5 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                      {st.guardian_phone || '—'}
                     </td>
                     <td className="px-4 py-2.5 text-slate-700 whitespace-nowrap">
                       {st.class_name || '—'}

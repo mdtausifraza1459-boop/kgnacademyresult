@@ -410,7 +410,7 @@ adminExamsRouter.get('/marks/pending-queue', (req, res) => {
 });
 
 adminExamsRouter.post('/marks/save', (req: AuthedRequest, res) => {
-  const { examinationId, classId, subjectId, targetStatus, entries } = req.body ?? {};
+  const { examinationId, classId, subjectId, targetStatus, entries, maxMarks, passingMarks } = req.body ?? {};
   const examId = Number(examinationId);
   const cid = Number(classId);
   const subId = Number(subjectId);
@@ -442,18 +442,81 @@ adminExamsRouter.post('/marks/save', (req: AuthedRequest, res) => {
 
       const subjCfg = (db
         .prepare(
-          `SELECT max_marks, passing_marks FROM examination_subjects
+          `SELECT max_marks, passing_marks, is_optional FROM examination_subjects
            WHERE examination_id = ? AND class_id = ? AND subject_id = ?`
         )
         .get(examId, cid, subId) ||
         db
-          .prepare(`SELECT max_marks, passing_marks FROM class_subjects WHERE class_id = ? AND subject_id = ?`)
+          .prepare(`SELECT max_marks, passing_marks, is_optional FROM class_subjects WHERE class_id = ? AND subject_id = ?`)
           .get(cid, subId) ||
         db
-          .prepare(`SELECT default_max_marks AS max_marks, default_passing_marks AS passing_marks FROM subjects WHERE id = ?`)
-          .get(subId)) as { max_marks: number; passing_marks: number } | undefined;
+          .prepare(`SELECT default_max_marks AS max_marks, default_passing_marks AS passing_marks, is_optional FROM subjects WHERE id = ?`)
+          .get(subId)) as { max_marks: number; passing_marks: number; is_optional: number } | undefined;
 
       if (!subjCfg) throw new Error('VALIDATION:Subject configuration not found.');
+
+      let effectiveMax = subjCfg.max_marks;
+      if (maxMarks !== undefined && maxMarks !== null && String(maxMarks).trim() !== '') {
+        const parsedMax = Number(maxMarks);
+        if (!Number.isFinite(parsedMax) || parsedMax <= 0 || parsedMax > 100000) {
+          throw new Error('VALIDATION:Maximum marks must be a positive number up to 100000.');
+        }
+        effectiveMax = roundPercentage(parsedMax);
+      }
+
+      let highestEntered = 0;
+      for (const entry of entries) {
+        if (Boolean(entry?.isAbsent)) continue;
+        const rawVal = entry?.marksObtained;
+        if (rawVal === null || rawVal === undefined || rawVal === '') continue;
+        const marksVal = Number(rawVal);
+        if (!Number.isFinite(marksVal) || marksVal < 0 || marksVal > 100000) {
+          throw new Error('VALIDATION:Marks obtained must be 0 or greater (up to 100000).');
+        }
+        if (marksVal > highestEntered) highestEntered = marksVal;
+      }
+
+      if (highestEntered > effectiveMax) {
+        effectiveMax = roundPercentage(highestEntered);
+      }
+
+      let effectivePassing = subjCfg.passing_marks;
+      if (passingMarks !== undefined && passingMarks !== null && String(passingMarks).trim() !== '') {
+        const parsedPass = Number(passingMarks);
+        if (!Number.isFinite(parsedPass) || parsedPass < 0 || parsedPass > effectiveMax) {
+          throw new Error(`VALIDATION:Passing marks must be between 0 and ${effectiveMax}.`);
+        }
+        effectivePassing = roundPercentage(parsedPass);
+      } else if (effectiveMax !== subjCfg.max_marks) {
+        const ratio = subjCfg.max_marks > 0 ? subjCfg.passing_marks / subjCfg.max_marks : 0.33;
+        effectivePassing = Math.min(effectiveMax, Math.round(effectiveMax * ratio));
+      } else if (effectivePassing > effectiveMax) {
+        effectivePassing = effectiveMax;
+      }
+
+      if (effectiveMax !== subjCfg.max_marks || effectivePassing !== subjCfg.passing_marks) {
+        db.prepare(
+          `INSERT INTO examination_subjects (examination_id, class_id, subject_id, max_marks, passing_marks, is_optional)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (examination_id, class_id, subject_id) DO UPDATE SET
+             max_marks = excluded.max_marks,
+             passing_marks = excluded.passing_marks`
+        ).run(examId, cid, subId, effectiveMax, effectivePassing, subjCfg.is_optional ? 1 : 0);
+
+        db.prepare(
+          `UPDATE marks
+           SET max_marks = ?, passing_marks = ?, updated_at = ?
+           WHERE examination_id = ? AND academic_session_id = ? AND class_id = ? AND subject_id = ?`
+        ).run(
+          effectiveMax,
+          effectivePassing,
+          new Date().toISOString(),
+          examId,
+          exam.academic_session_id,
+          cid,
+          subId
+        );
+      }
 
       const nowIso = new Date().toISOString();
       const upsert = db.prepare(
@@ -487,9 +550,9 @@ adminExamsRouter.post('/marks/save', (req: AuthedRequest, res) => {
           continue;
         }
         const marksVal = isAbsent ? 0 : Number(rawVal);
-        if (!Number.isFinite(marksVal) || marksVal < 0 || marksVal > subjCfg.max_marks) {
+        if (!Number.isFinite(marksVal) || marksVal < 0 || marksVal > effectiveMax) {
           throw new Error(
-            `VALIDATION:Marks for student #${studentId} must be between 0 and ${subjCfg.max_marks}.`
+            `VALIDATION:Marks for student #${studentId} must be between 0 and ${effectiveMax}.`
           );
         }
 
@@ -510,8 +573,8 @@ adminExamsRouter.post('/marks/save', (req: AuthedRequest, res) => {
           exam.academic_session_id,
           cid,
           enroll.section_id,
-          subjCfg.max_marks,
-          subjCfg.passing_marks,
+          effectiveMax,
+          effectivePassing,
           roundPercentage(marksVal),
           isAbsent ? 1 : 0,
           status,
@@ -525,7 +588,7 @@ adminExamsRouter.post('/marks/save', (req: AuthedRequest, res) => {
         count += 1;
       }
 
-      return { count, sessionId: exam.academic_session_id };
+      return { count, sessionId: exam.academic_session_id, maxMarks: effectiveMax, passingMarks: effectivePassing };
     });
 
     // If marks were approved, automatically refresh APPROVED merit rankings (without publishing)
@@ -550,11 +613,17 @@ adminExamsRouter.post('/marks/save', (req: AuthedRequest, res) => {
       action: `SAVE_MARKS_${status}`,
       entityType: 'marks',
       entityId: `${examId}:${cid}:${subId}`,
-      summary: `Saved ${savedCount.count} mark record(s) as ${status} (Exam #${examId}, Class #${cid}, Subject #${subId}).`,
+      summary: `Saved ${savedCount.count} mark record(s) (Max ${savedCount.maxMarks}) as ${status} (Exam #${examId}, Class #${cid}, Subject #${subId}).`,
       ipAddress: getClientIp(req),
     });
 
-    res.json({ ok: true, savedCount: savedCount.count, status });
+    res.json({
+      ok: true,
+      savedCount: savedCount.count,
+      status,
+      maxMarks: savedCount.maxMarks,
+      passingMarks: savedCount.passingMarks,
+    });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : '';
     if (msg.startsWith('VALIDATION:')) {

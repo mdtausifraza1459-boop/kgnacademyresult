@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Save, Send, KeyRound, Users } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Save, Send, KeyRound, Users, Search } from 'lucide-react';
 import { apiRequest, formatNum, formatPercent } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import type { ExaminationRecord, MarksSheetRow, TeacherAssignmentItem } from '../../types';
@@ -67,11 +67,16 @@ export const TeacherPortal: React.FC<{
     max_marks: number;
     passing_marks: number;
   } | null>(null);
+  const [sheetMaxMarks, setSheetMaxMarks] = useState('100');
+  const [sheetPassingMarks, setSheetPassingMarks] = useState('33');
+  const [passingEdited, setPassingEdited] = useState(false);
+  const [sheetSearch, setSheetSearch] = useState('');
   const [edits, setEdits] = useState<
     Record<number, { marksObtained: string; isAbsent: boolean; remarks: string }>
   >({});
   const [sheetLoading, setSheetLoading] = useState(false);
   const [savingMarks, setSavingMarks] = useState(false);
+  const markInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
 
   // Profile & password
   const [profile, setProfile] = useState<{
@@ -205,6 +210,9 @@ export const TeacherPortal: React.FC<{
         rows: MarksSheetRow[];
       }>(`/api/teacher/marks?${qs.toString()}`);
       setSheetSubj(res.subjectConfig);
+      setSheetMaxMarks(String(res.subjectConfig.max_marks));
+      setSheetPassingMarks(String(res.subjectConfig.passing_marks));
+      setPassingEdited(false);
       setSheetRows(res.rows);
       const next: Record<number, { marksObtained: string; isAbsent: boolean; remarks: string }> = {};
       for (const r of res.rows) {
@@ -231,6 +239,13 @@ export const TeacherPortal: React.FC<{
 
   const handleSaveMarks = async (mode: 'DRAFT' | 'SUBMIT') => {
     if (!activeAssignment || !selectedExamId || !sheetSubj) return;
+
+    const parsedMax = Number(sheetMaxMarks);
+    if (!Number.isFinite(parsedMax) || parsedMax <= 0 || parsedMax > 100000) {
+      notify('error', 'Total / Max marks must be a positive number.');
+      return;
+    }
+
     const entries: Array<{
       studentId: number;
       marksObtained: number | null;
@@ -238,6 +253,7 @@ export const TeacherPortal: React.FC<{
       remarks: string;
     }> = [];
 
+    let highestEntered = 0;
     for (const row of sheetRows) {
       if (row.status === 'APPROVED' || row.status === 'PUBLISHED') continue;
       const ed = edits[row.student_id];
@@ -246,13 +262,14 @@ export const TeacherPortal: React.FC<{
         entries.push({ studentId: row.student_id, marksObtained: 0, isAbsent: true, remarks: ed.remarks });
       } else if (ed.marksObtained.trim() !== '') {
         const val = Number(ed.marksObtained);
-        if (!Number.isFinite(val) || val < 0 || val > sheetSubj.max_marks) {
+        if (!Number.isFinite(val) || val < 0 || val > 100000) {
           notify(
             'error',
-            `Marks for ${row.full_name} (Roll ${row.roll_number}) must be between 0 and ${sheetSubj.max_marks}.`
+            `Marks for ${row.full_name} (Roll ${row.roll_number}) must be 0 or greater.`
           );
           return;
         }
+        if (val > highestEntered) highestEntered = val;
         entries.push({ studentId: row.student_id, marksObtained: val, isAbsent: false, remarks: ed.remarks });
       }
     }
@@ -262,14 +279,23 @@ export const TeacherPortal: React.FC<{
       return;
     }
 
+    const effectiveMax = Math.max(parsedMax, highestEntered);
+    const parsedPass = Number(sheetPassingMarks);
+    const effectivePassing =
+      Number.isFinite(parsedPass) && parsedPass >= 0 && parsedPass <= effectiveMax
+        ? parsedPass
+        : Math.min(effectiveMax, Math.round(effectiveMax * 0.33));
+
     setSavingMarks(true);
     try {
-      const res = await apiRequest<{ savedCount: number }>('/api/teacher/marks/save', {
+      const res = await apiRequest<{ savedCount: number; maxMarks?: number }>('/api/teacher/marks/save', {
         method: 'POST',
         body: {
           examinationId: Number(selectedExamId),
           classId: activeAssignment.class_id,
           subjectId: activeAssignment.subject_id,
+          maxMarks: effectiveMax,
+          passingMarks: effectivePassing,
           mode,
           entries,
         },
@@ -277,8 +303,8 @@ export const TeacherPortal: React.FC<{
       notify(
         'success',
         mode === 'SUBMIT'
-          ? `Submitted ${res.savedCount} mark record(s) for Admin approval.`
-          : `Saved ${res.savedCount} mark record(s) as Draft.`
+          ? `Submitted ${res.savedCount} mark record(s) (Out of ${formatNum(res.maxMarks ?? effectiveMax)}) for Admin approval.`
+          : `Saved ${res.savedCount} mark record(s) (Out of ${formatNum(res.maxMarks ?? effectiveMax)}) as Draft.`
       );
       await loadMarksSheet();
     } catch (err: unknown) {
@@ -640,151 +666,295 @@ export const TeacherPortal: React.FC<{
               />
             ) : (
               <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-                <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                  <div className="text-xs text-slate-700">
-                    <strong className="text-slate-900">{sheetSubj?.name}</strong>
-                    <span className="mx-2 text-slate-300">·</span>
-                    <span className="font-mono tabular-nums">
-                      Max Marks: {formatNum(sheetSubj?.max_marks)}
-                    </span>
-                    <span className="mx-2 text-slate-300">·</span>
-                    <span className="font-mono tabular-nums">
-                      Passing: {formatNum(sheetSubj?.passing_marks)}
-                    </span>
-                  </div>
-                  {hasEditableRows && (
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={savingMarks}
-                        onClick={() => handleSaveMarks('DRAFT')}
-                        className={secondaryBtnClass}
-                      >
-                        <Save className="w-3.5 h-3.5" />
-                        <span>Save Draft</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={savingMarks}
-                        onClick={() => handleSaveMarks('SUBMIT')}
-                        className={primaryBtnClass}
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        <span>Submit for Approval</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
+                {(() => {
+                  const baseMax = Number(sheetMaxMarks);
+                  const validBaseMax = Number.isFinite(baseMax) && baseMax > 0 ? baseMax : sheetSubj?.max_marks || 100;
+                  let highestMark = 0;
+                  let enteredCount = 0;
+                  let absentCount = 0;
+                  let sumMarks = 0;
+                  for (const r of sheetRows) {
+                    const ed = edits[r.student_id];
+                    if (!ed) continue;
+                    if (ed.isAbsent) {
+                      enteredCount += 1;
+                      absentCount += 1;
+                    } else if (ed.marksObtained.trim() !== '') {
+                      const v = Number(ed.marksObtained);
+                      if (Number.isFinite(v) && v >= 0) {
+                        enteredCount += 1;
+                        sumMarks += v;
+                        if (v > highestMark) highestMark = v;
+                      }
+                    }
+                  }
+                  const effectiveSheetMax = Math.max(validBaseMax, highestMark);
+                  const parsedPass = Number(sheetPassingMarks);
+                  const effectivePass =
+                    Number.isFinite(parsedPass) && parsedPass >= 0 && parsedPass <= effectiveSheetMax
+                      ? parsedPass
+                      : Math.round(effectiveSheetMax * 0.33);
+                  const presentCount = enteredCount - absentCount;
+                  const avgMarks = presentCount > 0 ? sumMarks / presentCount : null;
 
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead className="bg-slate-50/70 border-b border-slate-200 text-slate-600">
-                      <tr>
-                        <th className="px-4 py-2.5 text-left font-semibold">Student Name</th>
-                        <th className="px-4 py-2.5 text-right font-semibold">Roll Number</th>
-                        <th className="px-4 py-2.5 text-right font-semibold">Maximum Marks</th>
-                        <th className="px-4 py-2.5 text-right font-semibold w-40">Marks Obtained</th>
-                        <th className="px-4 py-2.5 text-right font-semibold">Percentage</th>
-                        <th className="px-4 py-2.5 text-left font-semibold">Status</th>
-                        <th className="px-4 py-2.5 text-center font-semibold">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {sheetRows.map((row) => {
-                        const locked = row.status === 'APPROVED' || row.status === 'PUBLISHED';
-                        const ed = edits[row.student_id] || {
-                          marksObtained: '',
-                          isAbsent: false,
-                          remarks: '',
-                        };
-                        const maxM = sheetSubj?.max_marks ?? row.max_marks;
-                        const numVal = ed.marksObtained.trim() === '' ? null : Number(ed.marksObtained);
-                        const invalid = !ed.isAbsent && numVal !== null && (numVal < 0 || numVal > maxM);
-                        const pct = ed.isAbsent
-                          ? 0
-                          : numVal !== null && Number.isFinite(numVal) && !invalid
-                          ? Math.round((numVal / maxM) * 10000) / 100
-                          : null;
+                  const q = sheetSearch.trim().toLowerCase();
+                  const filteredRows = q
+                    ? sheetRows.filter(
+                        (r) =>
+                          r.full_name.toLowerCase().includes(q) ||
+                          String(r.roll_number).includes(q) ||
+                          r.admission_number.toLowerCase().includes(q)
+                      )
+                    : sheetRows;
 
-                        return (
-                          <tr key={row.student_id} className="hover:bg-slate-50/60">
-                            <td className="px-4 py-2 font-medium text-slate-900 whitespace-nowrap">
-                              {row.full_name}
-                              {row.section_name && (
-                                <span className="text-slate-400 font-normal ml-1.5">
-                                  · Sec {row.section_name}
-                                </span>
-                              )}
-                            </td>
-                            <td className="px-4 py-2 text-right font-mono tabular-nums text-slate-800">
-                              {row.roll_number}
-                            </td>
-                            <td className="px-4 py-2 text-right font-mono tabular-nums text-slate-600">
-                              {formatNum(maxM)}
-                            </td>
-                            <td className="px-4 py-2 text-right">
+                  return (
+                    <>
+                      <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700">
+                            <strong className="text-sm text-[#0B2239]">{sheetSubj?.name}</strong>
+                            <span className="text-slate-300">|</span>
+                            <label className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                              <span>Total / Out of:</span>
+                              <input
+                                type="number"
+                                min={1}
+                                step="any"
+                                disabled={!hasEditableRows}
+                                value={sheetMaxMarks}
+                                onChange={(e) => {
+                                  const nextVal = e.target.value;
+                                  setSheetMaxMarks(nextVal);
+                                  const num = Number(nextVal);
+                                  if (!passingEdited && Number.isFinite(num) && num > 0) {
+                                    const ratio =
+                                      sheetSubj && sheetSubj.max_marks > 0
+                                        ? sheetSubj.passing_marks / sheetSubj.max_marks
+                                        : 0.33;
+                                    setSheetPassingMarks(String(Math.round(num * ratio)));
+                                  }
+                                }}
+                                className="w-20 px-2 py-1 text-right font-mono tabular-nums text-xs bg-white border border-slate-300 rounded text-slate-900 focus:outline-none focus:border-[#15803D] focus:ring-2 focus:ring-[#15803D]/20 disabled:bg-slate-100"
+                              />
+                            </label>
+                            <label className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                              <span>Passing:</span>
                               <input
                                 type="number"
                                 min={0}
-                                max={maxM}
                                 step="any"
-                                disabled={locked || ed.isAbsent}
-                                value={ed.isAbsent ? '0' : ed.marksObtained}
-                                onChange={(e) =>
-                                  setEdits((prev) => ({
-                                    ...prev,
-                                    [row.student_id]: { ...ed, marksObtained: e.target.value },
-                                  }))
-                                }
-                                placeholder={`0–${formatNum(maxM)}`}
-                                className={`w-28 px-2.5 py-1 text-right font-mono tabular-nums text-xs border rounded ${
-                                  invalid
-                                    ? 'border-red-500 bg-red-50 text-red-800'
-                                    : 'border-slate-300 bg-white text-slate-900'
-                                } disabled:bg-slate-100 disabled:text-slate-500`}
+                                disabled={!hasEditableRows}
+                                value={sheetPassingMarks}
+                                onChange={(e) => {
+                                  setPassingEdited(true);
+                                  setSheetPassingMarks(e.target.value);
+                                }}
+                                className="w-20 px-2 py-1 text-right font-mono tabular-nums text-xs bg-white border border-slate-300 rounded text-slate-900 focus:outline-none focus:border-[#15803D] focus:ring-2 focus:ring-[#15803D]/20 disabled:bg-slate-100"
                               />
-                              {invalid && (
-                                <p className="text-[10px] text-red-700 mt-0.5">
-                                  Max {formatNum(maxM)}
-                                </p>
-                              )}
-                            </td>
-                            <td className="px-4 py-2 text-right font-mono tabular-nums text-slate-700">
-                              {pct !== null ? formatPercent(pct) : '—'}
-                            </td>
-                            <td className="px-4 py-2 whitespace-nowrap">
-                              <StatusText status={row.status} />
-                            </td>
-                            <td className="px-4 py-2 text-center whitespace-nowrap">
-                              {locked ? (
-                                <span className="text-[11px] text-slate-400">Locked</span>
-                              ) : (
-                                <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={ed.isAbsent}
-                                    onChange={(e) =>
-                                      setEdits((prev) => ({
-                                        ...prev,
-                                        [row.student_id]: {
-                                          ...ed,
-                                          isAbsent: e.target.checked,
-                                          marksObtained: e.target.checked ? '0' : ed.marksObtained,
-                                        },
-                                      }))
-                                    }
-                                    className="rounded border-slate-300"
-                                  />
-                                  <span>Absent</span>
-                                </label>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                            </label>
+                            {highestMark > validBaseMax && (
+                              <span className="text-[11px] font-medium text-[#15803D] bg-emerald-50 border border-emerald-200 rounded px-2 py-0.5">
+                                Auto-scaling Total Marks to {formatNum(effectiveSheetMax)} on save
+                              </span>
+                            )}
+                          </div>
+
+                          {hasEditableRows && (
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={savingMarks}
+                                onClick={() => handleSaveMarks('DRAFT')}
+                                className={secondaryBtnClass}
+                              >
+                                <Save className="w-3.5 h-3.5" />
+                                <span>Save Draft</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingMarks}
+                                onClick={() => handleSaveMarks('SUBMIT')}
+                                className={primaryBtnClass}
+                              >
+                                <Send className="w-3.5 h-3.5" />
+                                <span>Submit for Approval</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-200/80">
+                          <div className="relative w-full sm:w-64">
+                            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                            <input
+                              type="text"
+                              value={sheetSearch}
+                              onChange={(e) => setSheetSearch(e.target.value)}
+                              placeholder="Search student or roll..."
+                              className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-[#0B2239]"
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-center gap-4 text-[11px] font-mono tabular-nums text-slate-600">
+                            <span>
+                              Entered: <strong className="text-slate-900">{enteredCount}</strong> / {sheetRows.length}
+                            </span>
+                            <span>
+                              Absent: <strong className="text-slate-900">{absentCount}</strong>
+                            </span>
+                            <span>
+                              Highest: <strong className="text-slate-900">{presentCount > 0 ? formatNum(highestMark) : '—'}</strong>
+                            </span>
+                            <span>
+                              Avg: <strong className="text-slate-900">{avgMarks !== null ? formatNum(Math.round(avgMarks * 100) / 100) : '—'}</strong>
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-xs">
+                          <thead className="bg-slate-50/70 border-b border-slate-200 text-slate-600">
+                            <tr>
+                              <th className="px-4 py-2.5 text-left font-semibold whitespace-nowrap">Student Name</th>
+                              <th className="px-4 py-2.5 text-right font-semibold whitespace-nowrap">Roll Number</th>
+                              <th className="px-4 py-2.5 text-right font-semibold whitespace-nowrap">Marks Obtained</th>
+                              <th className="px-4 py-2.5 text-right font-semibold whitespace-nowrap">Percentage</th>
+                              <th className="px-4 py-2.5 text-left font-semibold whitespace-nowrap">Status</th>
+                              <th className="px-4 py-2.5 text-center font-semibold whitespace-nowrap">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {filteredRows.map((row, idx) => {
+                              const locked = row.status === 'APPROVED' || row.status === 'PUBLISHED';
+                              const ed = edits[row.student_id] || {
+                                marksObtained: '',
+                                isAbsent: false,
+                                remarks: '',
+                              };
+                              const numVal = ed.marksObtained.trim() === '' ? null : Number(ed.marksObtained);
+                              const invalid = !ed.isAbsent && numVal !== null && (!Number.isFinite(numVal) || numVal < 0);
+                              const pct = ed.isAbsent
+                                ? 0
+                                : numVal !== null && Number.isFinite(numVal) && !invalid
+                                ? Math.round((numVal / effectiveSheetMax) * 10000) / 100
+                                : null;
+                              const isPassing =
+                                ed.isAbsent
+                                  ? false
+                                  : numVal !== null && !invalid
+                                  ? numVal >= effectivePass
+                                  : null;
+
+                              return (
+                                <tr key={row.student_id} className="hover:bg-slate-50/60">
+                                  <td className="px-4 py-2.5 font-medium text-slate-900 whitespace-nowrap">
+                                    {row.full_name}
+                                    {row.section_name && (
+                                      <span className="text-slate-400 font-normal ml-1.5">
+                                        · Sec {row.section_name}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-800">
+                                    {row.roll_number}
+                                  </td>
+                                  <td className="px-4 py-2 text-right">
+                                    <div
+                                      className={`inline-flex items-center rounded-md border bg-white overflow-hidden transition-colors ${
+                                        invalid
+                                          ? 'border-red-500 bg-red-50'
+                                          : 'border-slate-300 focus-within:border-[#15803D] focus-within:ring-2 focus-within:ring-[#15803D]/20'
+                                      } ${locked || ed.isAbsent ? 'bg-slate-100' : ''}`}
+                                    >
+                                      <input
+                                        ref={(el) => {
+                                          markInputRefs.current[row.student_id] = el;
+                                        }}
+                                        type="number"
+                                        min={0}
+                                        step="any"
+                                        disabled={locked || ed.isAbsent}
+                                        value={ed.isAbsent ? '0' : ed.marksObtained}
+                                        onChange={(e) =>
+                                          setEdits((prev) => ({
+                                            ...prev,
+                                            [row.student_id]: { ...ed, marksObtained: e.target.value },
+                                          }))
+                                        }
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') {
+                                            e.preventDefault();
+                                            const nextRow = filteredRows[idx + 1];
+                                            if (nextRow) {
+                                              markInputRefs.current[nextRow.student_id]?.focus();
+                                              markInputRefs.current[nextRow.student_id]?.select();
+                                            }
+                                          }
+                                        }}
+                                        placeholder="Enter marks"
+                                        className="w-24 px-2.5 py-1.5 text-right font-mono tabular-nums text-xs bg-transparent text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:text-slate-500"
+                                      />
+                                      <span className="px-2 py-1.5 text-[11px] font-mono tabular-nums text-slate-500 bg-slate-50 border-l border-slate-200 select-none">
+                                        / {formatNum(effectiveSheetMax)}
+                                      </span>
+                                    </div>
+                                    {invalid && (
+                                      <p className="text-[10px] text-red-700 mt-0.5">
+                                        Enter 0 or higher
+                                      </p>
+                                    )}
+                                  </td>
+                                  <td className="px-4 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                                    {pct !== null ? (
+                                      <span
+                                        className={
+                                          ed.isAbsent || isPassing === false
+                                            ? 'text-red-700 font-medium'
+                                            : 'text-emerald-700 font-medium'
+                                        }
+                                      >
+                                        {formatPercent(pct)}
+                                      </span>
+                                    ) : (
+                                      <span className="text-slate-400">—</span>
+                                    )}
+                                  </td>
+                                  <td className="px-4 py-2.5 whitespace-nowrap">
+                                    <StatusText status={row.status} />
+                                  </td>
+                                  <td className="px-4 py-2.5 text-center whitespace-nowrap">
+                                    {locked ? (
+                                      <span className="text-[11px] text-slate-400">Locked</span>
+                                    ) : (
+                                      <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          checked={ed.isAbsent}
+                                          onChange={(e) =>
+                                            setEdits((prev) => ({
+                                              ...prev,
+                                              [row.student_id]: {
+                                                ...ed,
+                                                isAbsent: e.target.checked,
+                                                marksObtained: e.target.checked ? '0' : ed.marksObtained,
+                                              },
+                                            }))
+                                          }
+                                          className="rounded border-slate-300"
+                                        />
+                                        <span>Absent</span>
+                                      </label>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             )}
           </>
