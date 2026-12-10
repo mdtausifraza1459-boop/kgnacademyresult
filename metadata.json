@@ -1,0 +1,6 @@
+{
+  "name": "BERMA",
+  "description": "BERMA School Management and Result Management System for academic administration, examination marks, merit rankings, student promotions, and official A4 report cards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

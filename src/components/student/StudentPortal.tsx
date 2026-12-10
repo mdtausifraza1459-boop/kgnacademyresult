@@ -1,0 +1,601 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { KeyRound, Printer, FileText } from 'lucide-react';
+import { apiRequest, formatDate, formatNum, formatPercent } from '../../lib/api';
+import { useAuth } from '../../context/AuthContext';
+import type { ReportCardPayload } from '../../types';
+import { ProtectedImage } from '../ProtectedImage';
+import { ReportCardSheet } from '../ReportCardSheet';
+import {
+  EmptyState,
+  PageHeader,
+  StatusText,
+  inputClass,
+  labelClass,
+  primaryBtnClass,
+} from '../UiPrimitives';
+
+interface StudentProfileData {
+  profile: {
+    id: number;
+    student_code: string;
+    full_name: string;
+    admission_number: string;
+    current_roll_number: number | null;
+    date_of_birth: string | null;
+    gender: string | null;
+    guardian_name: string;
+    guardian_phone: string;
+    address: string;
+    status: string;
+    class_name: string | null;
+    section_name: string | null;
+    username: string;
+    has_photo: number;
+  };
+  enrollments: Array<{
+    id: number;
+    academic_session_id: number;
+    session_name: string;
+    class_name: string;
+    section_name: string | null;
+    roll_number: number;
+    status: string;
+  }>;
+}
+
+interface PublishedResultRow {
+  id: number;
+  examination_id: number;
+  academic_session_id: number;
+  class_id: number;
+  roll_number: number;
+  total_max_marks: number;
+  total_obtained_marks: number;
+  overall_percentage: number;
+  final_grade: string;
+  pass_fail_status: 'PASS' | 'FAIL';
+  subject_count: number;
+  merit_rank: number | null;
+  class_total_ranked: number;
+  published_at: string | null;
+  examination_name: string;
+  exam_type: 'HALF_YEARLY' | 'SECOND_EXAM' | 'ANNUAL';
+  session_name: string;
+  class_name: string;
+  section_name: string | null;
+}
+
+export const StudentPortal: React.FC<{
+  activeTab: string;
+  onNavigate: (tab: string) => void;
+}> = ({ activeTab, onNavigate }) => {
+  const { notify, brand, mediaVersion, markPasswordChanged } = useAuth();
+  const [profileData, setProfileData] = useState<StudentProfileData | null>(null);
+  const [results, setResults] = useState<PublishedResultRow[]>([]);
+  const [examFilter, setExamFilter] = useState<'ALL' | 'HALF_YEARLY' | 'SECOND_EXAM' | 'ANNUAL'>('ALL');
+  const [selectedResultKey, setSelectedResultKey] = useState('');
+  const [reportCard, setReportCard] = useState<ReportCardPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [cardLoading, setCardLoading] = useState(false);
+
+  const [pwForm, setPwForm] = useState({
+    currentPassword: '',
+    newPassword: '',
+    confirmPassword: '',
+  });
+  const [savingPw, setSavingPw] = useState(false);
+
+  const loadBase = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [pRes, rRes] = await Promise.all([
+        apiRequest<StudentProfileData>('/api/student/profile'),
+        apiRequest<{ results: PublishedResultRow[] }>('/api/student/results'),
+      ]);
+      setProfileData(pRes);
+      setResults(rRes.results);
+      if (rRes.results[0]) {
+        const key = `${rRes.results[0].academic_session_id}:${rRes.results[0].examination_id}`;
+        setSelectedResultKey((prev) => prev || key);
+      }
+    } catch (err: unknown) {
+      notify('error', err instanceof Error ? err.message : 'Failed to load student data.');
+    } finally {
+      setLoading(false);
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    loadBase();
+  }, [loadBase]);
+
+  useEffect(() => {
+    if (!selectedResultKey) {
+      setReportCard(null);
+      return;
+    }
+    const [sessId, examId] = selectedResultKey.split(':');
+    if (!sessId || !examId) return;
+    setCardLoading(true);
+    apiRequest<{ reportCard: ReportCardPayload }>(
+      `/api/student/report-card?academicSessionId=${sessId}&examinationId=${examId}`
+    )
+      .then((res) => setReportCard(res.reportCard))
+      .catch(() => setReportCard(null))
+      .finally(() => setCardLoading(false));
+  }, [selectedResultKey]);
+
+  const handlePasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (pwForm.newPassword !== pwForm.confirmPassword) {
+      notify('error', 'New passwords do not match.');
+      return;
+    }
+    setSavingPw(true);
+    try {
+      await apiRequest('/api/auth/change-password', {
+        method: 'POST',
+        body: {
+          currentPassword: pwForm.currentPassword,
+          newPassword: pwForm.newPassword,
+        },
+      });
+      setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      markPasswordChanged();
+      notify('success', 'Your password has been updated.');
+    } catch (err: unknown) {
+      notify('error', err instanceof Error ? err.message : 'Unable to update password.');
+    } finally {
+      setSavingPw(false);
+    }
+  };
+
+  if (activeTab === 'profile') {
+    const p = profileData?.profile;
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          title="My Profile"
+          description="Your personal academic profile and enrollment history at BERMA."
+        />
+        {loading || !p ? (
+          <div className="h-48 bg-white border border-slate-200 rounded-lg animate-pulse" />
+        ) : (
+          <>
+            <section className="bg-white border border-slate-200 rounded-lg p-6 flex flex-col sm:flex-row gap-6">
+              <div className="w-32 h-40 rounded-md overflow-hidden border border-slate-300 bg-slate-50 shrink-0 mx-auto sm:mx-0">
+                <ProtectedImage
+                  src={`/api/media/students/${p.id}`}
+                  alt={`Photograph of ${p.full_name}`}
+                  hasImage={Boolean(p.has_photo)}
+                  version={mediaVersion}
+                  placeholderLabel="No Photo"
+                />
+              </div>
+              <div className="flex-1 space-y-4">
+                <div className="pb-3 border-b border-slate-100">
+                  <h2 className="font-display text-xl font-bold text-slate-900">{p.full_name}</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    <span className="font-mono">{p.student_code}</span>
+                    <span className="mx-2 text-slate-300">·</span>
+                    <span>
+                      {p.class_name || '—'}
+                      {p.section_name ? `, Section ${p.section_name}` : ''}
+                    </span>
+                    <span className="mx-2 text-slate-300">·</span>
+                    <StatusText status={p.status} />
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-x-6 gap-y-3 text-xs">
+                  <div>
+                    <p className="text-slate-500">Admission Number</p>
+                    <p className="font-mono font-semibold text-slate-900 mt-0.5">
+                      {p.admission_number}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-slate-500">Roll Number</p>
+                    <p className="font-mono font-semibold text-slate-900 mt-0.5 tabular-nums">
+                      {p.current_roll_number ?? '—'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-slate-500">Username</p>
+                    <p className="font-mono text-slate-800 mt-0.5">{p.username}</p>
+                  </div>
+                  <div>
+                    <p className="text-slate-500">Date of Birth</p>
+                    <p className="text-slate-800 mt-0.5">{formatDate(p.date_of_birth)}</p>
+                  </div>
+                  <div>
+                    <p className="text-slate-500">Gender</p>
+                    <p className="text-slate-800 mt-0.5">{p.gender || '—'}</p>
+                  </div>
+                  <div>
+                    <p className="text-slate-500">Parent / Guardian</p>
+                    <p className="text-slate-800 mt-0.5">{p.guardian_name || '—'}</p>
+                  </div>
+                  <div>
+                    <p className="text-slate-500">Parent Contact</p>
+                    <p className="font-mono text-slate-800 mt-0.5">{p.guardian_phone || '—'}</p>
+                  </div>
+                  <div className="col-span-2">
+                    <p className="text-slate-500">Address</p>
+                    <p className="text-slate-800 mt-0.5">{p.address || '—'}</p>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-200">
+                <h2 className="text-sm font-semibold text-slate-900">Academic Session Enrollments</h2>
+              </div>
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                  <tr>
+                    <th className="px-4 py-2.5 text-left font-semibold">Session</th>
+                    <th className="px-4 py-2.5 text-left font-semibold">Class</th>
+                    <th className="px-4 py-2.5 text-right font-semibold">Roll Number</th>
+                    <th className="px-4 py-2.5 text-left font-semibold">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {profileData.enrollments.map((en) => (
+                    <tr key={en.id}>
+                      <td className="px-4 py-2.5 font-mono text-slate-900">{en.session_name}</td>
+                      <td className="px-4 py-2.5 text-slate-700">
+                        {en.class_name}
+                        {en.section_name ? ` — Section ${en.section_name}` : ''}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-900">
+                        {en.roll_number}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <StatusText status={en.status} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  if (activeTab === 'results') {
+    const filtered =
+      examFilter === 'ALL' ? results : results.filter((r) => r.exam_type === examFilter);
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          title="My Examination Results"
+          description="Only official published Half-Yearly, Second, and Annual results are shown."
+          actions={
+            <div className="inline-flex flex-wrap p-0.5 bg-slate-200/70 rounded-md border border-slate-200">
+              {(['ALL', 'HALF_YEARLY', 'SECOND_EXAM', 'ANNUAL'] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => setExamFilter(f)}
+                  className={`px-3 py-1 text-xs font-medium rounded whitespace-nowrap cursor-pointer ${
+                    examFilter === f ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                  }`}
+                >
+                  {f === 'ALL'
+                    ? 'All Exams'
+                    : f === 'HALF_YEARLY'
+                      ? 'Half-Yearly'
+                      : f === 'SECOND_EXAM'
+                        ? 'Second Exam'
+                        : 'Annual'}
+                </button>
+              ))}
+            </div>
+          }
+        />
+
+        {loading ? (
+          <div className="h-40 bg-white border border-slate-200 rounded-lg animate-pulse" />
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            title="No published results yet"
+            description="Your Half-Yearly, Second, and Annual examination results will appear here once approved and published by BERMA administration."
+          />
+        ) : (
+          <div className="space-y-6">
+            <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <tr>
+                      <th className="px-4 py-3 text-left font-semibold">Session</th>
+                      <th className="px-4 py-3 text-left font-semibold">Examination</th>
+                      <th className="px-4 py-3 text-left font-semibold">Class &amp; Roll</th>
+                      <th className="px-4 py-3 text-right font-semibold">Total Marks</th>
+                      <th className="px-4 py-3 text-right font-semibold">Overall %</th>
+                      <th className="px-4 py-3 text-center font-semibold">Grade</th>
+                      <th className="px-4 py-3 text-center font-semibold">Merit Rank</th>
+                      <th className="px-4 py-3 text-left font-semibold">Result</th>
+                      <th className="px-4 py-3 text-right font-semibold">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filtered.map((r) => {
+                      const key = `${r.academic_session_id}:${r.examination_id}`;
+                      const isSelected = key === selectedResultKey;
+                      return (
+                        <tr
+                          key={r.id}
+                          className={isSelected ? 'bg-slate-50' : 'hover:bg-slate-50/70'}
+                        >
+                          <td className="px-4 py-2.5 font-mono text-slate-700">{r.session_name}</td>
+                          <td className="px-4 py-2.5 font-medium text-slate-900">
+                            {r.examination_name}
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-600 whitespace-nowrap">
+                            {r.class_name} · Roll{' '}
+                            <span className="font-mono tabular-nums">{r.roll_number}</span>
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-800">
+                            {formatNum(r.total_obtained_marks)} / {formatNum(r.total_max_marks)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono font-semibold tabular-nums text-slate-900">
+                            {formatPercent(r.overall_percentage)}
+                          </td>
+                          <td className="px-4 py-2.5 text-center font-mono font-semibold">
+                            {r.final_grade}
+                          </td>
+                          <td className="px-4 py-2.5 text-center font-mono font-bold text-[#0F2438] tabular-nums">
+                            {r.merit_rank ? `#${r.merit_rank} / ${r.class_total_ranked}` : '—'}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <StatusText status={r.pass_fail_status} />
+                          </td>
+                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-3 font-medium">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedResultKey(key)}
+                                className="text-slate-600 hover:text-slate-900"
+                              >
+                                Breakdown
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedResultKey(key);
+                                  onNavigate('report-card');
+                                }}
+                                className="text-[#143554] hover:underline inline-flex items-center gap-1"
+                              >
+                                <FileText className="w-3.5 h-3.5" />
+                                <span>Report Card</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Subject-wise marks detail with student photograph */}
+            {reportCard && (
+              <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-12 h-14 rounded overflow-hidden border border-slate-200 bg-slate-50 shrink-0">
+                      <ProtectedImage
+                        src={`/api/media/students/${reportCard.student.id}`}
+                        alt={reportCard.student.fullName}
+                        hasImage={reportCard.student.hasPhoto}
+                        version={mediaVersion}
+                      />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-semibold text-slate-900">
+                        {reportCard.examination.name} — Subject-Wise Breakdown
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Session {reportCard.examination.academicSessionName} ·{' '}
+                        {reportCard.student.className} · Roll No. {reportCard.student.rollNumber} ·
+                        Merit Rank #{reportCard.summary.meritRank} of{' '}
+                        {reportCard.summary.classTotalRanked}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('report-card')}
+                    className={primaryBtnClass}
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Print / Save Report Card</span>
+                  </button>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                      <tr>
+                        <th className="px-4 py-2.5 text-left font-semibold">Subject</th>
+                        <th className="px-4 py-2.5 text-right font-semibold">Maximum Marks</th>
+                        <th className="px-4 py-2.5 text-right font-semibold">Marks Obtained</th>
+                        <th className="px-4 py-2.5 text-right font-semibold">Percentage (100%)</th>
+                        <th className="px-4 py-2.5 text-center font-semibold">Grade</th>
+                        <th className="px-4 py-2.5 text-left font-semibold">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {reportCard.subjects.map((sub) => (
+                        <tr key={sub.subjectId}>
+                          <td className="px-4 py-2.5 font-medium text-slate-900">
+                            {sub.subjectName}
+                            {sub.isOptional && (
+                              <span className="text-slate-400 font-normal ml-1.5">(Optional)</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-600">
+                            {formatNum(sub.maxMarks)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono font-semibold tabular-nums text-slate-900">
+                            {sub.isAbsent ? 'AB' : formatNum(sub.marksObtained)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-800">
+                            {formatPercent(sub.percentage)}
+                          </td>
+                          <td className="px-4 py-2.5 text-center font-mono font-semibold">
+                            {sub.grade}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <StatusText status={sub.status} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot className="bg-slate-50 border-t border-slate-200 font-semibold text-slate-900">
+                      <tr>
+                        <td className="px-4 py-2.5">Total</td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums">
+                          {formatNum(reportCard.summary.totalMaxMarks)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums">
+                          {formatNum(reportCard.summary.totalObtainedMarks)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums">
+                          {formatPercent(reportCard.summary.overallPercentage)}
+                        </td>
+                        <td className="px-4 py-2.5 text-center font-mono">
+                          {reportCard.summary.finalGrade}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <StatusText status={reportCard.summary.passFailStatus} />
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (activeTab === 'report-card') {
+    return (
+      <div>
+        <PageHeader
+          title="My Official Report Card"
+          description="Print on A4 paper or save as PDF directly from your browser."
+          actions={
+            <>
+              {results.length > 0 && (
+                <select
+                  value={selectedResultKey}
+                  onChange={(e) => setSelectedResultKey(e.target.value)}
+                  className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-md text-slate-700"
+                  aria-label="Select examination"
+                >
+                  {results.map((r) => (
+                    <option
+                      key={r.id}
+                      value={`${r.academic_session_id}:${r.examination_id}`}
+                    >
+                      {r.session_name} — {r.examination_name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                disabled={!reportCard}
+                onClick={() => window.print()}
+                className={primaryBtnClass}
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print / Download PDF</span>
+              </button>
+            </>
+          }
+        />
+
+        {cardLoading ? (
+          <div className="h-96 max-w-[210mm] mx-auto bg-white border border-slate-200 rounded-lg animate-pulse no-print" />
+        ) : !reportCard ? (
+          <div className="no-print">
+            <EmptyState
+              title="No published report card available"
+              description="Once BERMA publishes your examination results, your official A4 report card will appear here ready for printing and PDF download."
+            />
+          </div>
+        ) : (
+          <ReportCardSheet
+            data={reportCard}
+            mediaVersion={mediaVersion}
+            logoVersion={brand.logoVersion}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // CHANGE PASSWORD
+  return (
+    <div className="max-w-lg">
+      <PageHeader
+        title="Change Password"
+        description="Update your BERMA student account password."
+      />
+      <form
+        onSubmit={handlePasswordChange}
+        className="bg-white border border-slate-200 rounded-lg p-6 space-y-4"
+      >
+        <div>
+          <label className={labelClass}>Current Password</label>
+          <input
+            type="password"
+            required
+            value={pwForm.currentPassword}
+            onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
+            className={inputClass}
+          />
+        </div>
+        <div>
+          <label className={labelClass}>New Password (minimum 8 characters)</label>
+          <input
+            type="password"
+            required
+            minLength={8}
+            value={pwForm.newPassword}
+            onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
+            className={inputClass}
+          />
+        </div>
+        <div>
+          <label className={labelClass}>Confirm New Password</label>
+          <input
+            type="password"
+            required
+            minLength={8}
+            value={pwForm.confirmPassword}
+            onChange={(e) => setPwForm({ ...pwForm, confirmPassword: e.target.value })}
+            className={inputClass}
+          />
+        </div>
+        <div className="flex justify-end pt-2 border-t border-slate-100">
+          <button type="submit" disabled={savingPw} className={primaryBtnClass}>
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>{savingPw ? 'Updating...' : 'Update Password'}</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
