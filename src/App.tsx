@@ -6,8 +6,10 @@
 import React, { useEffect, useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ADMIN_NAV, AppShell, STUDENT_NAV, TEACHER_NAV } from './components/AppShell';
+import { HomePage } from './components/HomePage';
 import { LoginPage } from './components/LoginPage';
 import { ToastContainer } from './components/UiPrimitives';
+import type { RoleCode } from './types';
 import { AdminDashboard } from './components/admin/AdminDashboard';
 import { StudentAdmissionForm } from './components/admin/StudentAdmissionForm';
 import { StudentsModule } from './components/admin/StudentsModule';
@@ -24,10 +26,25 @@ import { SettingsModule } from './components/admin/SettingsModule';
 import { TeacherPortal } from './components/teacher/TeacherPortal';
 import { StudentPortal } from './components/student/StudentPortal';
 
+function getInitialUnauthView(): { view: 'home' | 'login'; role: RoleCode } {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const portal = params.get('portal')?.toLowerCase();
+    if (portal === 'teacher') return { view: 'login', role: 'TEACHER' };
+    if (portal === 'student') return { view: 'login', role: 'STUDENT' };
+    if (portal === 'admin') return { view: 'login', role: 'SUPER_ADMIN' };
+    if (window.location.hash === '#login') return { view: 'login', role: 'SUPER_ADMIN' };
+  } catch {
+    // Fallback to home page
+  }
+  return { view: 'home', role: 'SUPER_ADMIN' };
+}
+
 const BermaWorkspace: React.FC = () => {
   const { user, initializing, toasts, dismissToast } = useAuth();
   const [activeTab, setActiveTab] = useState('dashboard');
   const [focusStudentSearch, setFocusStudentSearch] = useState(0);
+  const [publicRoute, setPublicRoute] = useState(getInitialUnauthView);
 
   // Reset landing tab when user role changes
   useEffect(() => {
@@ -39,12 +56,39 @@ const BermaWorkspace: React.FC = () => {
     }
   }, [user?.userId, user?.role]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const openLoginPortal = (role: RoleCode = 'SUPER_ADMIN') => {
+    const slug = role === 'TEACHER' ? 'teacher' : role === 'STUDENT' ? 'student' : 'admin';
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('portal', slug);
+      window.history.replaceState({}, '', `${url.pathname}${url.search}`);
+    } catch {
+      // Ignore history restrictions in sandboxed frames
+    }
+    setPublicRoute({ view: 'login', role });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const backToHome = () => {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('portal');
+      window.history.replaceState({}, '', url.pathname + url.search);
+    } catch {
+      // Ignore history restrictions in sandboxed frames
+    }
+    setPublicRoute((prev) => ({ ...prev, view: 'home' }));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   if (initializing) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F6F7F9]">
+      <div className="min-h-screen flex items-center justify-center bg-[#FAFAFA]">
         <div className="text-center">
-          <p className="font-display text-lg font-bold text-[#0F2438] tracking-tight">BERMA</p>
-          <p className="text-xs text-slate-500 mt-1">Loading workspace...</p>
+          <p className="font-display text-lg font-bold text-[#0B2239] tracking-tight">
+            KGN Academy
+          </p>
+          <p className="text-xs text-slate-500 mt-1">Loading portal...</p>
         </div>
       </div>
     );
@@ -53,7 +97,11 @@ const BermaWorkspace: React.FC = () => {
   if (!user) {
     return (
       <>
-        <LoginPage />
+        {publicRoute.view === 'login' ? (
+          <LoginPage initialRole={publicRoute.role} onBackHome={backToHome} />
+        ) : (
+          <HomePage onOpenLogin={openLoginPortal} />
+        )}
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       </>
     );

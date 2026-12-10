@@ -18,6 +18,10 @@ export interface BrandInfo {
   schoolAddress: string;
   hasCustomLogo: boolean;
   logoVersion: number;
+  currentSessionName?: string;
+  studentCount?: number;
+  teacherCount?: number;
+  classCount?: number;
 }
 
 export interface AcademicSession {

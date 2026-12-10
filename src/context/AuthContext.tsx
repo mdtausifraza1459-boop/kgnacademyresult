@@ -56,6 +56,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         schoolSubtitle: string;
         schoolAddress?: string;
         hasCustomLogo: boolean;
+        currentSessionName?: string;
+        studentCount?: number;
+        teacherCount?: number;
+        classCount?: number;
       }>('/api/public/brand', { skipAuthRedirect: true });
       setBrand((prev) => ({
         schoolName: data.schoolName || 'BERMA',
@@ -64,6 +68,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           data.schoolAddress || 'Raza Nagar, Berma, Babhandih, Palamu, Jharkhand, 822110',
         hasCustomLogo: Boolean(data.hasCustomLogo),
         logoVersion: prev.logoVersion + 1,
+        currentSessionName: data.currentSessionName || prev.currentSessionName,
+        studentCount: typeof data.studentCount === 'number' ? data.studentCount : prev.studentCount,
+        teacherCount: typeof data.teacherCount === 'number' ? data.teacherCount : prev.teacherCount,
+        classCount: typeof data.classCount === 'number' ? data.classCount : prev.classCount,
       }));
     } catch {
       // Keep default BERMA branding

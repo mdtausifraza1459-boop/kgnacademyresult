@@ -51,7 +51,7 @@ function getAuthorizedSuperAdminCount(): number {
   ).length;
 }
 
-// Public branding (non-sensitive school title + logo availability only)
+// Public branding (non-sensitive school title, logo availability, and aggregate institutional counts only)
 authRouter.get('/public/brand', (_req, res) => {
   try {
     const db = getDb();
@@ -63,12 +63,36 @@ authRouter.get('/public/brand', (_req, res) => {
       .all() as Array<{ key: string; value: string }>;
     const map: Record<string, string> = {};
     for (const r of rows) map[r.key] = r.value;
+
+    const currentSession = db
+      .prepare(`SELECT name FROM academic_sessions WHERE is_current = 1 LIMIT 1`)
+      .get() as { name: string } | undefined;
+    const studentCount = (
+      db.prepare(`SELECT COUNT(*) AS cnt FROM students WHERE status = 'ACTIVE'`).get() as {
+        cnt: number;
+      }
+    ).cnt;
+    const teacherCount = (
+      db.prepare(`SELECT COUNT(*) AS cnt FROM teachers WHERE status = 'ACTIVE'`).get() as {
+        cnt: number;
+      }
+    ).cnt;
+    const classCount = (
+      db.prepare(`SELECT COUNT(*) AS cnt FROM classes WHERE is_active = 1`).get() as {
+        cnt: number;
+      }
+    ).cnt;
+
     res.json({
       schoolName: map.school_name || 'BERMA',
       schoolSubtitle: map.school_subtitle || 'KGN Academy · Education: Faith & Excellence',
       schoolAddress:
         map.school_address || 'Raza Nagar, Berma, Babhandih, Palamu, Jharkhand, 822110',
       hasCustomLogo: Boolean(map.school_logo_filename),
+      currentSessionName: currentSession?.name || '2026-2027',
+      studentCount,
+      teacherCount,
+      classCount,
     });
   } catch (err) {
     console.error('Brand fetch error:', err);
