@@ -846,7 +846,7 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                 required
                 value={form.username}
                 onChange={(e) => setForm({ ...form, username: e.target.value })}
-                placeholder="e.g., s.rahul2026"
+                placeholder="e.g., Dilshad"
                 className={`${inputClass} font-mono`}
               />
             </div>
@@ -1198,7 +1198,8 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
             <span>
-              Required columns: Full Name, Admission Number, Class, Roll Number, Username, Password.
+              Required: Full Name, Admission Number, Class, Roll Number. (Leave Username &amp;
+              Password blank to auto-set First Name and kgn + Admission No.)
             </span>
             <button
               type="button"

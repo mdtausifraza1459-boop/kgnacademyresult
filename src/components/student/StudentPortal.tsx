@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { KeyRound, Printer, FileText } from 'lucide-react';
+import { Award, Eye, EyeOff, FileText, KeyRound, Printer } from 'lucide-react';
 import { apiRequest, formatDate, formatNum, formatPercent } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import type { ReportCardPayload } from '../../types';
@@ -9,9 +9,11 @@ import {
   EmptyState,
   PageHeader,
   StatusText,
+  greenBtnClass,
   inputClass,
   labelClass,
   primaryBtnClass,
+  secondaryBtnClass,
 } from '../UiPrimitives';
 
 interface StudentProfileData {
@@ -83,6 +85,7 @@ export const StudentPortal: React.FC<{
     newPassword: '',
     confirmPassword: '',
   });
+  const [showPwFields, setShowPwFields] = useState(false);
   const [savingPw, setSavingPw] = useState(false);
 
   const loadBase = useCallback(async () => {
@@ -152,16 +155,87 @@ export const StudentPortal: React.FC<{
 
   if (activeTab === 'profile') {
     const p = profileData?.profile;
+    const latestResult = results[0] ?? null;
     return (
       <div className="space-y-6">
         <PageHeader
-          title="My Profile"
-          description="Your personal academic profile and enrollment history at BERMA."
+          title="My Profile & Dashboard"
+          description="Your KGN Academy student dashboard, academic profile, and password settings."
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={() => onNavigate('results')}
+                className={secondaryBtnClass}
+              >
+                <Award className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>My Results</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('report-card')}
+                className={greenBtnClass}
+              >
+                <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Report Card</span>
+              </button>
+            </>
+          }
         />
         {loading || !p ? (
           <div className="h-48 bg-white border border-slate-200 rounded-lg animate-pulse" />
         ) : (
           <>
+            {/* Quick Student Dashboard Summary Strip */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="bg-white border border-slate-200 rounded-lg p-4">
+                <p className="text-[11px] font-medium text-slate-500 uppercase tracking-wider">
+                  Current Class &amp; Roll
+                </p>
+                <p className="font-display text-lg font-bold text-[#0B2239] mt-1">
+                  {p.class_name || '—'}
+                  {p.section_name ? ` — ${p.section_name}` : ''}
+                </p>
+                <p className="text-xs text-slate-600 font-mono tabular-nums mt-0.5">
+                  Roll No. {p.current_roll_number ?? '—'} · Adm. No. {p.admission_number}
+                </p>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col justify-between">
+                <div>
+                  <p className="text-[11px] font-medium text-slate-500 uppercase tracking-wider">
+                    Published Results
+                  </p>
+                  <p className="font-display text-lg font-bold text-[#0B2239] mt-1 tabular-nums">
+                    {results.length} {results.length === 1 ? 'Examination' : 'Examinations'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('results')}
+                  className="mt-1.5 text-left text-xs font-semibold text-[#15803D] hover:underline cursor-pointer"
+                >
+                  Open My Results →
+                </button>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col justify-between">
+                <div>
+                  <p className="text-[11px] font-medium text-slate-500 uppercase tracking-wider">
+                    Latest Result Summary
+                  </p>
+                  <p className="font-display text-lg font-bold text-[#0B2239] mt-1 tabular-nums">
+                    {latestResult
+                      ? `${formatPercent(latestResult.overall_percentage)} (${latestResult.final_grade})`
+                      : 'Awaiting Publication'}
+                  </p>
+                </div>
+                <p className="text-xs text-slate-500 mt-1 truncate">
+                  {latestResult ? latestResult.examination_name : 'Published exam results appear here'}
+                </p>
+              </div>
+            </div>
+
             <section className="bg-white border border-slate-200 rounded-lg p-6 flex flex-col sm:flex-row gap-6">
               <div className="w-32 h-40 rounded-md overflow-hidden border border-slate-300 bg-slate-50 shrink-0 mx-auto sm:mx-0">
                 <ProtectedImage
@@ -201,8 +275,8 @@ export const StudentPortal: React.FC<{
                     </p>
                   </div>
                   <div>
-                    <p className="text-slate-500">Username</p>
-                    <p className="font-mono text-slate-800 mt-0.5">{p.username}</p>
+                    <p className="text-slate-500">Login Username</p>
+                    <p className="font-mono font-semibold text-[#15803D] mt-0.5">{p.username}</p>
                   </div>
                   <div>
                     <p className="text-slate-500">Date of Birth</p>
@@ -259,6 +333,87 @@ export const StudentPortal: React.FC<{
                   ))}
                 </tbody>
               </table>
+            </section>
+
+            {/* Change Password directly inside My Profile */}
+            <section
+              id="profile-change-password"
+              className="bg-white border border-slate-200 rounded-lg overflow-hidden"
+            >
+              <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">Change Account Password</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Username: <span className="font-mono font-medium text-slate-700">{p.username}</span>{' '}
+                    · Initial default password is <span className="font-mono">kgn + Admission No.</span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPwFields((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#15803D] hover:underline cursor-pointer"
+                >
+                  {showPwFields ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  <span>{showPwFields ? 'Hide Passwords' : 'Show Passwords'}</span>
+                </button>
+              </div>
+              <form onSubmit={handlePasswordChange} className="p-5 space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label htmlFor="profile-cur-pw" className={labelClass}>
+                      Current Password
+                    </label>
+                    <input
+                      id="profile-cur-pw"
+                      type={showPwFields ? 'text' : 'password'}
+                      required
+                      value={pwForm.currentPassword}
+                      onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
+                      placeholder="e.g., kgn160"
+                      autoComplete="current-password"
+                      className={inputClass}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="profile-new-pw" className={labelClass}>
+                      New Password (min 8 characters)
+                    </label>
+                    <input
+                      id="profile-new-pw"
+                      type={showPwFields ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      value={pwForm.newPassword}
+                      onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
+                      placeholder="Minimum 8 characters"
+                      autoComplete="new-password"
+                      className={inputClass}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="profile-confirm-pw" className={labelClass}>
+                      Confirm New Password
+                    </label>
+                    <input
+                      id="profile-confirm-pw"
+                      type={showPwFields ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      value={pwForm.confirmPassword}
+                      onChange={(e) => setPwForm({ ...pwForm, confirmPassword: e.target.value })}
+                      placeholder="Re-enter new password"
+                      autoComplete="new-password"
+                      className={inputClass}
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end pt-2 border-t border-slate-100">
+                  <button type="submit" disabled={savingPw} className={greenBtnClass}>
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>{savingPw ? 'Updating Password...' : 'Update Password'}</span>
+                  </button>
+                </div>
+              </form>
             </section>
           </>
         )}

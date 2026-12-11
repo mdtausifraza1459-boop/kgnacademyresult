@@ -24,6 +24,14 @@ import {
 } from '../security.ts';
 import type { AuthedRequest } from '../security.ts';
 import { deleteMediaFile, saveBase64Image } from '../media.ts';
+import {
+  buildDefaultStudentPassword,
+  pickUniqueStudentUsername,
+} from '../../lib/studentCredentials.ts';
+import {
+  loadTakenUsernamesLower,
+  resolveUniqueStudentUsername,
+} from '../student-credentials.ts';
 
 export const adminPeopleRouter = Router();
 adminPeopleRouter.use(requireAuth, requireRole('SUPER_ADMIN'));
@@ -1340,15 +1348,15 @@ adminPeopleRouter.post('/students/import/csv', async (req: AuthedRequest, res) =
     const iUser = col('username', 'login');
     const iPass = col('password', 'initialpassword');
 
-    if (iName === -1 || iAdm === -1 || iClass === -1 || iRoll === -1 || iUser === -1 || iPass === -1) {
+    if (iName === -1 || iAdm === -1 || iClass === -1 || iRoll === -1) {
       res.status(400).json({
         error:
-          'Missing required CSV columns. Required: Full Name, Admission Number, Class, Roll Number, Username, Password.',
+          'Missing required CSV columns. Required: Full Name, Admission Number, Class, Roll Number (Username and Password are optional and auto-generated if omitted).',
       });
       return;
     }
 
-    const [{ data: studentRole }, classes, sections] = await Promise.all([
+    const [{ data: studentRole }, classes, sections, takenLower] = await Promise.all([
       sb.from('roles').select('id').eq('code', 'STUDENT').single(),
       fetchAllRows<{ id: number; name: string }>((from, to) =>
         sb.from('classes').select('id, name').range(from, to)
@@ -1356,6 +1364,7 @@ adminPeopleRouter.post('/students/import/csv', async (req: AuthedRequest, res) =
       fetchAllRows<{ id: number; class_id: number; name: string }>((from, to) =>
         sb.from('sections').select('id, class_id, name').range(from, to)
       ),
+      loadTakenUsernamesLower(sb),
     ]);
 
     if (!studentRole) {
@@ -1375,21 +1384,31 @@ adminPeopleRouter.post('/students/import/csv', async (req: AuthedRequest, res) =
       const className = (vals[iClass] || '').trim();
       const sectionName = iSec !== -1 ? (vals[iSec] || '').trim() : '';
       const rollNum = Number(vals[iRoll]);
-      const username = (vals[iUser] || '').trim();
-      const password = (vals[iPass] || '').trim();
+      const rawUsername = iUser !== -1 ? (vals[iUser] || '').trim() : '';
+      const rawPassword = iPass !== -1 ? (vals[iPass] || '').trim() : '';
 
-      if (!fullName || !admissionNumber || !className || !username || !password) {
+      if (!fullName || !admissionNumber || !className) {
         errors.push({ row: lineNum, reason: 'Missing required field(s).' });
         continue;
       }
-      const uErr = validateUsername(username);
-      if (uErr) {
-        errors.push({ row: lineNum, reason: uErr });
-        continue;
+
+      const username =
+        rawUsername || pickUniqueStudentUsername(fullName, admissionNumber, takenLower);
+      const password = rawPassword || buildDefaultStudentPassword(admissionNumber);
+
+      if (rawUsername) {
+        const uErr = validateUsername(username);
+        if (uErr) {
+          errors.push({ row: lineNum, reason: uErr });
+          continue;
+        }
+        takenLower.add(username.toLowerCase());
       }
-      const pErr = validatePasswordStrength(password);
-      if (pErr) {
-        errors.push({ row: lineNum, reason: pErr });
+      if (!password || password.length < 4 || password.length > 128) {
+        errors.push({
+          row: lineNum,
+          reason: 'Student password must be 4–128 characters.',
+        });
         continue;
       }
       if (!Number.isInteger(rollNum) || rollNum <= 0) {
@@ -1425,7 +1444,7 @@ adminPeopleRouter.post('/students/import/csv', async (req: AuthedRequest, res) =
             password_hash: hashPassword(password),
             role_id: studentRole.id,
             is_active: 1,
-            must_change_password: 1,
+            must_change_password: 0,
           })
           .select('id')
           .single();
@@ -1625,21 +1644,19 @@ adminPeopleRouter.post('/students', async (req: AuthedRequest, res) => {
     admissionDate,
     address,
     username,
+    autoUsername,
     password,
     photoDataUrl,
   } = req.body ?? {};
 
   const cleanName = typeof fullName === 'string' ? fullName.trim() : '';
   const cleanAdm = typeof admissionNumber === 'string' ? admissionNumber.trim() : '';
-  const admSlug = cleanAdm.toLowerCase().replace(/[^a-z0-9._-]/g, '');
-  const cleanUser =
-    typeof username === 'string' && username.trim()
-      ? username.trim()
-      : admSlug
-        ? `kgn${admSlug}`
-        : '';
+  const rawUser = typeof username === 'string' ? username.trim() : '';
+  const shouldAutoResolveUser = !rawUser || autoUsername === true;
   const cleanPass =
-    typeof password === 'string' && password.length > 0 ? password : cleanUser;
+    typeof password === 'string' && password.length > 0
+      ? password
+      : buildDefaultStudentPassword(cleanAdm);
   const cid = Number(classId);
   const sid = sectionId ? Number(sectionId) : null;
   const parsedRoll =
@@ -1663,10 +1680,12 @@ adminPeopleRouter.post('/students', async (req: AuthedRequest, res) => {
     res.status(400).json({ error: 'Roll number must be a positive whole number.' });
     return;
   }
-  const uErr = validateUsername(cleanUser);
-  if (uErr) {
-    res.status(400).json({ error: uErr });
-    return;
+  if (!shouldAutoResolveUser) {
+    const uErr = validateUsername(rawUser);
+    if (uErr) {
+      res.status(400).json({ error: uErr });
+      return;
+    }
   }
   if (typeof cleanPass !== 'string' || cleanPass.length < 4 || cleanPass.length > 128) {
     res.status(400).json({ error: 'Initial student password must be 4–128 characters.' });
@@ -1721,6 +1740,16 @@ adminPeopleRouter.post('/students', async (req: AuthedRequest, res) => {
         .limit(1);
       if (maxErr) throw new SupabaseQueryError(maxErr.message, maxErr.code);
       roll = (maxRows?.[0]?.roll_number ? Number(maxRows[0].roll_number) : 0) + 1;
+    }
+
+    const cleanUser = shouldAutoResolveUser
+      ? await resolveUniqueStudentUsername(sb, cleanName, cleanAdm)
+      : rawUser;
+
+    const uErr = validateUsername(cleanUser);
+    if (uErr) {
+      res.status(400).json({ error: uErr });
+      return;
     }
 
     const { data: roleRow, error: roleErr } = await sb

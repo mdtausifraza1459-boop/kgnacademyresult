@@ -452,10 +452,11 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
               Check, Print &amp; Download Your Result
             </h2>
             <p className="mt-2 text-xs sm:text-sm text-slate-600">
-              Students can sign in directly below using their Admission ID (e.g.,{' '}
-              <span className="font-mono font-semibold text-[#0B2239]">kgn18</span>) and portal
-              password to open Half-Yearly, Second &amp; Annual exam results and printable A4 report
-              cards.
+              Students can sign in directly below using their first-name username (e.g.,{' '}
+              <span className="font-mono font-semibold text-[#0B2239]">Dilshad</span>) and password
+              (<span className="font-mono font-semibold text-[#0B2239]">kgn + Admission No.</span>,
+              e.g., <span className="font-mono font-semibold text-[#0B2239]">kgn160</span>) to open
+              their dashboard, results, and printable report cards.
             </p>
           </div>
 
@@ -471,7 +472,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
                 Student Result Sign In
               </h3>
               <p className="text-xs text-slate-500">
-                Enter your Student Admission ID and password to open your marksheet dashboard.
+                Enter your Student Username and password to open your dashboard &amp; marksheet.
               </p>
             </div>
 
@@ -487,7 +488,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
                 <label htmlFor="home-student-id" className={labelClass}>
-                  Student Username / Adm ID *
+                  Student Username *
                 </label>
                 <input
                   id="home-student-id"
@@ -495,7 +496,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
                   required
                   value={studentIdInput}
                   onChange={(e) => setStudentIdInput(e.target.value)}
-                  placeholder="e.g., kgn18"
+                  placeholder="e.g., Dilshad"
                   autoComplete="username"
                   className={inputClass}
                 />

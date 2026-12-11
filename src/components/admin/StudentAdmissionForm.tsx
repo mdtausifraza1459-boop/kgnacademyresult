@@ -11,6 +11,10 @@ import {
   Users,
 } from 'lucide-react';
 import { apiRequest, readImageFileAsDataUrl } from '../../lib/api';
+import {
+  buildDefaultStudentPassword,
+  buildStudentUsernameCandidate,
+} from '../../lib/studentCredentials';
 import { useAuth } from '../../context/AuthContext';
 import type { AcademicSession, ClassRecord } from '../../types';
 import {
@@ -36,6 +40,7 @@ interface SavedSummary {
   className: string;
   rollNumber: number;
   username: string;
+  initialPassword: string;
 }
 
 function todayIso(): string {
@@ -44,12 +49,6 @@ function todayIso(): string {
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
-}
-
-function buildDefaultUsername(admNo: string): string {
-  const cleaned = admNo.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
-  if (!cleaned) return '';
-  return cleaned.startsWith('kgn') ? cleaned : `kgn${cleaned}`;
 }
 
 export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNavigate }) => {
@@ -62,7 +61,7 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
   const [savedSummary, setSavedSummary] = useState<SavedSummary | null>(null);
 
   const [usernameEdited, setUsernameEdited] = useState(false);
-  const [passwordMatchesUsername, setPasswordMatchesUsername] = useState(true);
+  const [autoDefaultPassword, setAutoDefaultPassword] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const photoInputRef = useRef<HTMLInputElement>(null);
 
@@ -115,17 +114,25 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
   const selectedClass = classes.find((c) => String(c.id) === form.classId);
   const availableSections = selectedClass?.sections || [];
 
+  const handleFullNameChange = (value: string) => {
+    setForm((prev) => ({
+      ...prev,
+      fullName: value,
+      username: usernameEdited
+        ? prev.username
+        : buildStudentUsernameCandidate(value, prev.admissionNumber),
+    }));
+  };
+
   const handleAdmissionNoChange = (value: string) => {
-    setForm((prev) => {
-      const nextUser = usernameEdited ? prev.username : buildDefaultUsername(value);
-      const nextPass = passwordMatchesUsername ? nextUser : prev.password;
-      return {
-        ...prev,
-        admissionNumber: value,
-        username: nextUser,
-        password: nextPass,
-      };
-    });
+    setForm((prev) => ({
+      ...prev,
+      admissionNumber: value,
+      username: usernameEdited
+        ? prev.username
+        : buildStudentUsernameCandidate(prev.fullName, value),
+      password: autoDefaultPassword ? buildDefaultStudentPassword(value) : prev.password,
+    }));
   };
 
   const handleUsernameChange = (value: string) => {
@@ -133,7 +140,6 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
     setForm((prev) => ({
       ...prev,
       username: value,
-      password: passwordMatchesUsername ? value : prev.password,
     }));
   };
 
@@ -149,7 +155,7 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
   const resetForm = () => {
     const currentSess = sessions.find((s) => s.is_current) || sessions[0];
     setUsernameEdited(false);
-    setPasswordMatchesUsername(true);
+    setAutoDefaultPassword(true);
     setErrorMsg(null);
     setForm({
       fullName: '',
@@ -185,15 +191,19 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
       return;
     }
 
-    const finalUsername = form.username.trim() || buildDefaultUsername(form.admissionNumber);
-    const finalPassword = passwordMatchesUsername ? finalUsername : form.password;
+    const finalUsername =
+      form.username.trim() ||
+      buildStudentUsernameCandidate(form.fullName, form.admissionNumber);
+    const finalPassword = autoDefaultPassword
+      ? buildDefaultStudentPassword(form.admissionNumber)
+      : form.password;
 
     if (!finalUsername || finalUsername.length < 3) {
       setErrorMsg('Login username must be at least 3 characters.');
       return;
     }
     if (!finalPassword || finalPassword.length < 4) {
-      setErrorMsg('Initial password must be at least 4 characters.');
+      setErrorMsg('Initial password must be at least 4 characters (e.g., kgn + admission no.).');
       return;
     }
 
@@ -222,6 +232,7 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
           previousSchool: form.previousSchool.trim(),
           address: form.address.trim(),
           username: finalUsername,
+          autoUsername: !usernameEdited,
           password: finalPassword,
           photoDataUrl: form.photoDataUrl || undefined,
         },
@@ -237,10 +248,11 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
         className: clsName,
         rollNumber: res.rollNumber,
         username: res.username,
+        initialPassword: finalPassword,
       });
       notify(
         'success',
-        `Admission saved: ${form.fullName.trim()} (${clsName}, Adm. No. ${form.admissionNumber.trim()}).`
+        `Admission saved: ${form.fullName.trim()} — Dashboard ready (Username: ${res.username}).`
       );
       resetForm();
     } catch (err: unknown) {
@@ -293,7 +305,8 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
               </p>
               <p className="text-xs text-emerald-900/90 mt-1 font-mono tabular-nums">
                 Adm. No. {savedSummary.admissionNumber} · {savedSummary.className} · Roll No.{' '}
-                {savedSummary.rollNumber} · Username: {savedSummary.username}
+                {savedSummary.rollNumber} · Username: {savedSummary.username} · Password:{' '}
+                {savedSummary.initialPassword}
               </p>
             </div>
           </div>
@@ -563,8 +576,8 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
                       type="text"
                       required
                       value={form.fullName}
-                      onChange={(e) => setForm({ ...form, fullName: e.target.value })}
-                      placeholder="Enter student's full name"
+                      onChange={(e) => handleFullNameChange(e.target.value)}
+                      placeholder="e.g., Dilshad Ansari"
                       className={`${inputClass} bg-white/90 focus:border-[#15803D] focus:ring-[#15803D]/20`}
                     />
                   </div>
@@ -686,25 +699,46 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
               <div className="space-y-4">
                 <div className="pb-2 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-display text-sm font-bold text-[#0B2239]">
-                    4. Student Portal Login Account
+                    4. Automatic Student Dashboard Account
                   </h3>
                   <span className="text-[11px] text-slate-500">
-                    Auto-format: <span className="font-mono text-slate-700">kgn&lt;admissionNo&gt;</span> (e.g., kgn18)
+                    Auto-format: <span className="font-mono text-slate-700">First Name</span> (e.g., Dilshad) · Password:{' '}
+                    <span className="font-mono text-slate-700">kgn&lt;admNo&gt;</span> (e.g., kgn160)
                   </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50/90 border border-slate-200 rounded-md p-4">
                   <div>
-                    <label htmlFor="adm-username" className={labelClass}>
-                      Student Username *
-                    </label>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label htmlFor="adm-username" className="text-xs font-medium text-slate-700">
+                        Student Username *
+                      </label>
+                      {usernameEdited && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUsernameEdited(false);
+                            setForm((prev) => ({
+                              ...prev,
+                              username: buildStudentUsernameCandidate(
+                                prev.fullName,
+                                prev.admissionNumber
+                              ),
+                            }));
+                          }}
+                          className="text-[11px] font-medium text-[#15803D] hover:underline cursor-pointer"
+                        >
+                          Use First Name
+                        </button>
+                      )}
+                    </div>
                     <input
                       id="adm-username"
                       type="text"
                       required
                       value={form.username}
                       onChange={(e) => handleUsernameChange(e.target.value)}
-                      placeholder="e.g., kgn203"
+                      placeholder="e.g., Dilshad"
                       className={`${inputClass} font-mono bg-white focus:border-[#15803D] focus:ring-[#15803D]/20`}
                     />
                   </div>
@@ -717,17 +751,20 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
                       <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
                         <input
                           type="checkbox"
-                          checked={passwordMatchesUsername}
+                          checked={autoDefaultPassword}
                           onChange={(e) => {
                             const checked = e.target.checked;
-                            setPasswordMatchesUsername(checked);
+                            setAutoDefaultPassword(checked);
                             if (checked) {
-                              setForm((prev) => ({ ...prev, password: prev.username }));
+                              setForm((prev) => ({
+                                ...prev,
+                                password: buildDefaultStudentPassword(prev.admissionNumber),
+                              }));
                             }
                           }}
                           className="rounded border-slate-300 accent-[#15803D]"
                         />
-                        <span>Same as username</span>
+                        <span>Auto: kgn + Admission No.</span>
                       </label>
                     </div>
                     <div className="relative">
@@ -736,10 +773,14 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
                         type={showPassword ? 'text' : 'password'}
                         required
                         minLength={4}
-                        disabled={passwordMatchesUsername}
-                        value={passwordMatchesUsername ? form.username : form.password}
+                        disabled={autoDefaultPassword}
+                        value={
+                          autoDefaultPassword
+                            ? buildDefaultStudentPassword(form.admissionNumber)
+                            : form.password
+                        }
                         onChange={(e) => setForm({ ...form, password: e.target.value })}
-                        placeholder="Enter initial password"
+                        placeholder="e.g., kgn160"
                         className={`${inputClass} font-mono bg-white pr-10 focus:border-[#15803D] focus:ring-[#15803D]/20`}
                       />
                       <button
@@ -756,7 +797,7 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
                       </button>
                     </div>
                     <p className="text-[11px] text-slate-500 mt-1">
-                      Stored as a salted hash on the server. Students can change it after login.
+                      Student dashboard is created automatically. Students can change this password inside My Profile.
                     </p>
                   </div>
                 </div>

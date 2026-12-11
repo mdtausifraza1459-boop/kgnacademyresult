@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   fetchAllRows,
   getCalendarAcademicSession,
@@ -5,6 +6,16 @@ import {
   isSupabaseConfigured,
   SupabaseQueryError,
 } from './supabase.ts';
+import {
+  buildDefaultStudentPassword,
+  pickUniqueStudentUsername,
+} from '../lib/studentCredentials.ts';
+
+function hashStudentPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt:${salt}:${derived}`;
+}
 
 // Authoritative KGN Academy student master roster (212 students across Nursery through Class 5)
 const RAW_ROSTER_TUPLES: Array<[string, string, string, string, string]> = [
@@ -244,18 +255,27 @@ export async function ensureSupabaseSeeded(): Promise<void> {
 async function runSeed(): Promise<void> {
   const sb = getSupabase();
 
-  // Check if roles table exists & fast-path check if seeding already completed
-  const { data: v2Setting, error: settingErr } = await sb
+  // Check if roles table exists & fast-path check if seeding and v3 credentials migration already completed
+  const { data: settingsRows, error: settingErr } = await sb
     .from('school_settings')
-    .select('value')
-    .eq('key', 'students_roster_seeded_v2')
-    .maybeSingle();
+    .select('key, value')
+    .in('key', ['students_roster_seeded_v2', 'students_credentials_v3']);
 
   if (settingErr) {
     throw new SupabaseQueryError(settingErr.message, settingErr.code);
   }
 
-  if (v2Setting?.value === '1') {
+  const settingsMap = new Map((settingsRows ?? []).map((r) => [String(r.key), String(r.value)]));
+  const v2Seeded = settingsMap.get('students_roster_seeded_v2') === '1';
+  const v3Creds = settingsMap.get('students_credentials_v3') === '1';
+
+  if (v2Seeded && v3Creds) {
+    seedCompleted = true;
+    return;
+  }
+
+  if (v2Seeded && !v3Creds) {
+    await migrateExistingStudentCredentials(sb);
     seedCompleted = true;
     return;
   }
@@ -663,6 +683,13 @@ async function runSeed(): Promise<void> {
     .from('students')
     .select('*', { count: 'exact', head: true });
   if ((studentCount ?? 0) === 0 && studentRoleId && currentSessionId) {
+    const existingUsers = await fetchAllRows<{ username: string }>((from, to) =>
+      sb.from('users').select('username').range(from, to)
+    );
+    const takenLower = new Set(
+      existingUsers.map((u) => String(u.username || '').trim().toLowerCase()).filter(Boolean)
+    );
+
     const rollByClass = new Map<number, number>();
     let codeSeq = 0;
 
@@ -672,9 +699,12 @@ async function runSeed(): Promise<void> {
       const rollNumber = (rollByClass.get(classId) ?? 0) + 1;
       rollByClass.set(classId, rollNumber);
       codeSeq += 1;
+      const username = pickUniqueStudentUsername(fullName, admissionNumber, takenLower);
+      const initialPassword = buildDefaultStudentPassword(admissionNumber);
       return {
         studentCode: `STD-${String(codeSeq).padStart(3, '0')}`,
-        username: toSafeUsername(admissionNumber),
+        username,
+        initialPassword,
         fullName,
         admissionNumber,
         classId,
@@ -695,10 +725,10 @@ async function runSeed(): Promise<void> {
             username: row.username,
             email: null,
             full_name: row.fullName,
-            password_hash: 'PENDING_SETUP',
+            password_hash: hashStudentPassword(row.initialPassword),
             role_id: studentRoleId,
             is_active: 1,
-            must_change_password: 1,
+            must_change_password: 0,
           }))
         )
         .select('id, username');
@@ -749,16 +779,139 @@ async function runSeed(): Promise<void> {
         throw new SupabaseQueryError(enrErr.message, enrErr.code);
       }
     }
+  } else {
+    // Ensure any pre-existing unactivated students receive first-name usernames + kgn<admNo> passwords
+    await migrateExistingStudentCredentials(sb);
+  }
+
+  const nowIso = new Date().toISOString();
+  await sb.from('school_settings').upsert(
+    [
+      {
+        key: 'students_roster_seeded_v2',
+        value: '1',
+        updated_at: nowIso,
+      },
+      {
+        key: 'students_credentials_v3',
+        value: '1',
+        updated_at: nowIso,
+      },
+    ],
+    { onConflict: 'key' }
+  );
+
+  seedCompleted = true;
+}
+
+async function migrateExistingStudentCredentials(
+  sb: ReturnType<typeof getSupabase>
+): Promise<void> {
+  const { data: studentRole } = await sb
+    .from('roles')
+    .select('id')
+    .eq('code', 'STUDENT')
+    .maybeSingle();
+
+  const studentRoleId = studentRole ? Number(studentRole.id) : null;
+  if (!studentRoleId) return;
+
+  const [allUsers, allStudents] = await Promise.all([
+    fetchAllRows<{
+      id: number;
+      username: string;
+      password_hash: string;
+      role_id: number;
+    }>((from, to) =>
+      sb.from('users').select('id, username, password_hash, role_id').range(from, to)
+    ),
+    fetchAllRows<{
+      id: number;
+      user_id: number;
+      full_name: string;
+      admission_number: string;
+    }>((from, to) =>
+      sb
+        .from('students')
+        .select('id, user_id, full_name, admission_number')
+        .order('id', { ascending: true })
+        .range(from, to)
+    ),
+  ]);
+
+  const userById = new Map(allUsers.map((u) => [Number(u.id), u]));
+  const pendingUserIds = new Set<number>();
+  for (const u of allUsers) {
+    if (
+      Number(u.role_id) === studentRoleId &&
+      String(u.password_hash || '') === 'PENDING_SETUP'
+    ) {
+      pendingUserIds.add(Number(u.id));
+    }
+  }
+
+  if (pendingUserIds.size > 0) {
+    const takenLower = new Set<string>();
+    for (const u of allUsers) {
+      if (!pendingUserIds.has(Number(u.id))) {
+        const clean = String(u.username || '').trim().toLowerCase();
+        if (clean) takenLower.add(clean);
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const updates: Array<{ userId: number; username: string; passwordHash: string }> = [];
+
+    for (const st of allStudents) {
+      const uid = Number(st.user_id);
+      if (!pendingUserIds.has(uid)) continue;
+      const u = userById.get(uid);
+      if (!u) continue;
+
+      const nextUsername = pickUniqueStudentUsername(
+        String(st.full_name || ''),
+        String(st.admission_number || ''),
+        takenLower
+      );
+      const defaultPass = buildDefaultStudentPassword(String(st.admission_number || '')) || 'kgn123';
+      updates.push({
+        userId: uid,
+        username: nextUsername,
+        passwordHash: hashStudentPassword(defaultPass),
+      });
+    }
+
+    const BATCH = 20;
+    for (let i = 0; i < updates.length; i += BATCH) {
+      const chunk = updates.slice(i, i + BATCH);
+      const results = await Promise.all(
+        chunk.map((item) =>
+          sb
+            .from('users')
+            .update({
+              username: item.username,
+              password_hash: item.passwordHash,
+              is_active: 1,
+              must_change_password: 0,
+              updated_at: nowIso,
+            })
+            .eq('id', item.userId)
+        )
+      );
+      for (const r of results) {
+        if (r.error) {
+          throw new SupabaseQueryError(r.error.message, r.error.code);
+        }
+      }
+    }
   }
 
   await sb.from('school_settings').upsert(
     {
-      key: 'students_roster_seeded_v2',
+      key: 'students_credentials_v3',
       value: '1',
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'key' }
   );
-
-  seedCompleted = true;
 }

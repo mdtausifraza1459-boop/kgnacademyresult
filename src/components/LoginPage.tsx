@@ -6,7 +6,6 @@ import {
   EyeOff,
   GraduationCap,
   Lock,
-  Mail,
   MapPin,
   ShieldCheck,
   UserCircle,
@@ -73,11 +72,12 @@ const ROLE_TABS: Array<{
     portalTitle: 'Student Portal',
     badge: 'Student Login',
     hint: 'Separate student portal for profile, exam results, and printable report cards.',
-    fieldLabel: 'Student Username (Admission ID)',
-    placeholder: 'e.g., kgn18',
+    fieldLabel: 'Student Username (First Name)',
+    placeholder: 'e.g., Dilshad',
     inputType: 'text',
     autoComplete: 'username',
-    footerNote: 'Use your Admission ID credentials (e.g., kgn18) issued by the school office.',
+    footerNote:
+      'Use your first name username (e.g., Dilshad) and password kgn + Admission No. (e.g., kgn160). Change password anytime in My Profile.',
     icon: UserCircle,
   },
 ];
@@ -341,34 +341,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialRole, onBackHome })
                   </button>
                 );
               })}
-            </div>
-
-            {/* Role Context Strip */}
-            <div
-              className={`mb-4 px-3 py-2 rounded-lg border text-[11px] leading-relaxed ${
-                selectedRole === 'SUPER_ADMIN'
-                  ? 'bg-[#0B2239]/5 border-[#0B2239]/15 text-[#0B2239]'
-                  : selectedRole === 'TEACHER'
-                    ? 'bg-sky-50/70 border-sky-200/80 text-slate-700'
-                    : 'bg-emerald-50/70 border-emerald-200/80 text-emerald-950'
-              }`}
-            >
-              <div className="flex items-start gap-2">
-                {selectedRole === 'SUPER_ADMIN' ? (
-                  <Mail className="w-3.5 h-3.5 text-[#15803D] shrink-0 mt-0.5" aria-hidden="true" />
-                ) : selectedRole === 'TEACHER' ? (
-                  <GraduationCap
-                    className="w-3.5 h-3.5 text-[#123557] shrink-0 mt-0.5"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <UserCircle
-                    className="w-3.5 h-3.5 text-[#15803D] shrink-0 mt-0.5"
-                    aria-hidden="true"
-                  />
-                )}
-                <span>{activeTab.hint}</span>
-              </div>
             </div>
 
             {!supabaseConfigured && (
