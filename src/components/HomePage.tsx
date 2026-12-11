@@ -465,8 +465,13 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
             className="max-w-xl mx-auto bg-white rounded-xl border border-slate-200 shadow-sm p-6 sm:p-8 space-y-4"
           >
             <div className="text-center space-y-1">
-              <div className="w-11 h-11 rounded-lg bg-[#0B2239]/5 text-[#15803D] flex items-center justify-center mx-auto mb-2">
-                <Award className="w-6 h-6" aria-hidden="true" />
+              <div className="flex justify-center mb-2">
+                <SchoolLogo
+                  hasCustomLogo={brand.hasCustomLogo}
+                  logoVersion={brand.logoVersion}
+                  size="md"
+                  className="border-[#15803D]/40 shadow-xs"
+                />
               </div>
               <h3 className="font-display text-lg font-bold text-[#0B2239]">
                 Student Result Sign In

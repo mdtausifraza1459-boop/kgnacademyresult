@@ -16,6 +16,7 @@ import type { AcademicSession, ClassRecord, StudentRecord } from '../../types';
 import { ProtectedImage } from '../ProtectedImage';
 import {
   ConfirmDialog,
+  DEFAULT_CREST_URL,
   EmptyState,
   Modal,
   PageHeader,
@@ -434,6 +435,9 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
 
   const selectedFormClass = classes.find((c) => String(c.id) === form.classId);
   const availableSections = selectedFormClass?.sections.filter((s) => s.is_active) ?? [];
+  const schoolLogoUrl = brand.hasCustomLogo
+    ? `/api/media/school-logo?v=${brand.logoVersion}`
+    : DEFAULT_CREST_URL;
 
   return (
     <div>
@@ -582,6 +586,7 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                             alt={st.full_name}
                             hasImage={Boolean(st.has_photo)}
                             version={mediaVersion}
+                            fallbackLogoSrc={schoolLogoUrl}
                           />
                         </div>
                         <button
@@ -1025,6 +1030,7 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                     alt={detailData.student.full_name}
                     hasImage={Boolean(detailData.student.has_photo)}
                     version={mediaVersion}
+                    fallbackLogoSrc={schoolLogoUrl}
                     placeholderLabel="No Photo"
                   />
                 </div>

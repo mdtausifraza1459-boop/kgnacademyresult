@@ -106,6 +106,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [notify]);
 
   useEffect(() => {
+    const iconSrc = brand.hasCustomLogo
+      ? `/api/media/school-logo?v=${brand.logoVersion}`
+      : '/assets/aistudio/1000070230_305b42ef.jpg';
+    const iconLink = document.querySelector<HTMLLinkElement>("link[rel='icon']");
+    if (iconLink) {
+      iconLink.href = iconSrc;
+    }
+    const appleIcon = document.querySelector<HTMLLinkElement>("link[rel='apple-touch-icon']");
+    if (appleIcon) {
+      appleIcon.href = iconSrc;
+    }
+  }, [brand.hasCustomLogo, brand.logoVersion]);
+
+  useEffect(() => {
     let active = true;
     (async () => {
       try {

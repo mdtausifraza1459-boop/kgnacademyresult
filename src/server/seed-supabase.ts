@@ -264,6 +264,7 @@ async function runSeed(): Promise<void> {
       'students_credentials_v3',
       'students_credentials_v4',
       'students_credentials_v5',
+      'students_credentials_v6',
     ]);
 
   if (settingErr) {
@@ -275,8 +276,9 @@ async function runSeed(): Promise<void> {
   const v3Creds = settingsMap.get('students_credentials_v3') === '1';
   const v4Creds = settingsMap.get('students_credentials_v4') === '1';
   const v5Creds = settingsMap.get('students_credentials_v5') === '1';
+  const v6Creds = settingsMap.get('students_credentials_v6') === '1';
 
-  if (v2Seeded && v3Creds && v4Creds && v5Creds) {
+  if (v2Seeded && v3Creds && v4Creds && v5Creds && v6Creds) {
     seedCompleted = true;
     return;
   }
@@ -289,6 +291,9 @@ async function runSeed(): Promise<void> {
   }
   if (v2Seeded && !v5Creds) {
     await migrateStudentUsernamesLowerV5(sb);
+  }
+  if (v2Seeded && !v6Creds) {
+    await ensureAllPreUploadedStudentsV6(sb);
   }
   if (v2Seeded) {
     seedCompleted = true;
@@ -822,6 +827,11 @@ async function runSeed(): Promise<void> {
         value: '1',
         updated_at: nowIso,
       },
+      {
+        key: 'students_credentials_v6',
+        value: '1',
+        updated_at: nowIso,
+      },
     ],
     { onConflict: 'key' }
   );
@@ -1085,6 +1095,116 @@ async function migrateStudentUsernamesLowerV5(
   await sb.from('school_settings').upsert(
     {
       key: 'students_credentials_v5',
+      value: '1',
+      updated_at: nowIso,
+    },
+    { onConflict: 'key' }
+  );
+}
+
+async function ensureAllPreUploadedStudentsV6(
+  sb: ReturnType<typeof getSupabase>
+): Promise<void> {
+  const { data: studentRole } = await sb
+    .from('roles')
+    .select('id')
+    .eq('code', 'STUDENT')
+    .maybeSingle();
+
+  const studentRoleId = studentRole ? Number(studentRole.id) : null;
+  if (!studentRoleId) return;
+
+  const [allUsers, allStudents] = await Promise.all([
+    fetchAllRows<{
+      id: number;
+      username: string;
+      password_hash: string;
+      role_id: number;
+      last_login_at: string | null;
+    }>((from, to) =>
+      sb.from('users').select('id, username, password_hash, role_id, last_login_at').range(from, to)
+    ),
+    fetchAllRows<{
+      id: number;
+      user_id: number | null;
+      full_name: string;
+      admission_number: string;
+    }>((from, to) =>
+      sb
+        .from('students')
+        .select('id, user_id, full_name, admission_number')
+        .order('id', { ascending: true })
+        .range(from, to)
+    ),
+  ]);
+
+  const userById = new Map(allUsers.map((u) => [Number(u.id), u]));
+  const takenLower = new Set(
+    allUsers.map((u) => String(u.username || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const nowIso = new Date().toISOString();
+
+  for (const st of allStudents) {
+    const adm = String(st.admission_number || '').trim();
+    const defaultPass = (buildDefaultStudentPassword(adm) || 'kgn123').toLowerCase();
+    const uid = st.user_id ? Number(st.user_id) : null;
+    const u = uid ? userById.get(uid) : undefined;
+
+    if (!u) {
+      const nextUsername = pickUniqueStudentUsername(
+        String(st.full_name || ''),
+        adm,
+        takenLower
+      ).toLowerCase();
+      const { data: insertedUser, error: insErr } = await sb
+        .from('users')
+        .insert({
+          username: nextUsername,
+          email: null,
+          full_name: String(st.full_name || '').trim() || 'Student',
+          password_hash: hashStudentPassword(defaultPass),
+          role_id: studentRoleId,
+          is_active: 1,
+          must_change_password: 0,
+        })
+        .select('id')
+        .single();
+      if (insErr) throw new SupabaseQueryError(insErr.message, insErr.code);
+
+      const { error: linkErr } = await sb
+        .from('students')
+        .update({ user_id: Number(insertedUser.id), updated_at: nowIso })
+        .eq('id', st.id);
+      if (linkErr) throw new SupabaseQueryError(linkErr.message, linkErr.code);
+      continue;
+    }
+
+    if (Number(u.role_id) !== studentRoleId) continue;
+
+    const currentUser = String(u.username || '');
+    const lowerUser = currentUser.toLowerCase();
+    const hasPendingPass = !String(u.password_hash || '').startsWith('scrypt:');
+    const patch: Record<string, unknown> = {};
+
+    if (currentUser !== lowerUser) {
+      patch.username = lowerUser;
+    }
+    if (hasPendingPass) {
+      patch.password_hash = hashStudentPassword(defaultPass);
+      patch.is_active = 1;
+      patch.must_change_password = 0;
+    }
+
+    if (Object.keys(patch).length > 0) {
+      patch.updated_at = nowIso;
+      const { error: updErr } = await sb.from('users').update(patch).eq('id', u.id);
+      if (updErr) throw new SupabaseQueryError(updErr.message, updErr.code);
+    }
+  }
+
+  await sb.from('school_settings').upsert(
+    {
+      key: 'students_credentials_v6',
       value: '1',
       updated_at: nowIso,
     },

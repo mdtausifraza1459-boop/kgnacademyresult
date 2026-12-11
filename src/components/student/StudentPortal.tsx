@@ -6,8 +6,10 @@ import type { ReportCardPayload } from '../../types';
 import { ProtectedImage } from '../ProtectedImage';
 import { ReportCardSheet } from '../ReportCardSheet';
 import {
+  DEFAULT_CREST_URL,
   EmptyState,
   PageHeader,
+  SchoolLogo,
   StatusText,
   greenBtnClass,
   inputClass,
@@ -153,6 +155,10 @@ export const StudentPortal: React.FC<{
     }
   };
 
+  const schoolLogoUrl = brand.hasCustomLogo
+    ? `/api/media/school-logo?v=${brand.logoVersion}`
+    : DEFAULT_CREST_URL;
+
   if (activeTab === 'profile') {
     const p = profileData?.profile;
     const latestResult = results[0] ?? null;
@@ -186,6 +192,41 @@ export const StudentPortal: React.FC<{
           <div className="h-48 bg-white border border-slate-200 rounded-lg animate-pulse" />
         ) : (
           <>
+            {/* Official KGN Academy Student Dashboard Banner */}
+            <section className="bg-[#0B2239] text-white rounded-lg border-b-[4px] border-[#16A34A] px-5 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-12 h-12 rounded-full bg-white p-0.5 ring-2 ring-[#22C55E] shrink-0 flex items-center justify-center">
+                  <SchoolLogo
+                    hasCustomLogo={brand.hasCustomLogo}
+                    logoVersion={brand.logoVersion}
+                    size="md"
+                    className="w-full h-full border-0 p-0"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-emerald-300">
+                    KGN ACADEMY · STUDENT DASHBOARD
+                  </p>
+                  <p className="font-display text-lg font-bold text-white truncate">
+                    {p.full_name}
+                  </p>
+                  <p className="text-xs text-slate-300 truncate">
+                    Username: <span className="font-mono text-emerald-300">{p.username}</span> · Adm. No.{' '}
+                    <span className="font-mono">{p.admission_number}</span>
+                  </p>
+                </div>
+              </div>
+              <div className="text-left sm:text-right text-xs text-slate-300 shrink-0">
+                <p className="font-medium text-white">
+                  {p.class_name || '—'}
+                  {p.section_name ? ` — ${p.section_name}` : ''}
+                </p>
+                <p className="font-mono tabular-nums text-[11px] text-emerald-300">
+                  Roll No. {p.current_roll_number ?? '—'}
+                </p>
+              </div>
+            </section>
+
             {/* Quick Student Dashboard Summary Strip */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="bg-white border border-slate-200 rounded-lg p-4">
@@ -243,7 +284,8 @@ export const StudentPortal: React.FC<{
                   alt={`Photograph of ${p.full_name}`}
                   hasImage={Boolean(p.has_photo)}
                   version={mediaVersion}
-                  placeholderLabel="No Photo"
+                  fallbackLogoSrc={schoolLogoUrl}
+                  placeholderLabel="KGN Academy"
                 />
               </div>
               <div className="flex-1 space-y-4">
@@ -551,6 +593,7 @@ export const StudentPortal: React.FC<{
                         alt={reportCard.student.fullName}
                         hasImage={reportCard.student.hasPhoto}
                         version={mediaVersion}
+                        fallbackLogoSrc={schoolLogoUrl}
                       />
                     </div>
                     <div>

@@ -11,6 +11,7 @@ interface ProtectedImageProps {
   placeholderClassName?: string;
   placeholderLabel?: string;
   variant?: 'portrait' | 'signature';
+  fallbackLogoSrc?: string;
 }
 
 /**
@@ -26,6 +27,7 @@ export const ProtectedImage: React.FC<ProtectedImageProps> = ({
   placeholderClassName = 'w-full h-full flex flex-col items-center justify-center bg-slate-100 text-slate-400',
   placeholderLabel,
   variant = 'portrait',
+  fallbackLogoSrc,
 }) => {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -80,6 +82,21 @@ export const ProtectedImage: React.FC<ProtectedImageProps> = ({
           <span className="text-[11px] text-slate-400 italic">
             {placeholderLabel || 'Signature not uploaded'}
           </span>
+        </div>
+      );
+    }
+    if (fallbackLogoSrc) {
+      return (
+        <div
+          className="w-full h-full flex flex-col items-center justify-center bg-white p-0.5"
+          aria-label={alt}
+        >
+          <img
+            src={fallbackLogoSrc}
+            alt={alt}
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-contain rounded-full select-none"
+          />
         </div>
       );
     }
