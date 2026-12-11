@@ -7,6 +7,10 @@ import {
   formatPercent,
   readImageFileAsDataUrl,
 } from '../../lib/api';
+import {
+  buildDefaultStudentPassword,
+  buildStudentUsernameCandidate,
+} from '../../lib/studentCredentials';
 import { useAuth } from '../../context/AuthContext';
 import type { AcademicSession, ClassRecord, StudentRecord } from '../../types';
 import { ProtectedImage } from '../ProtectedImage';
@@ -77,6 +81,8 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<StudentRecord | null>(null);
   const [saving, setSaving] = useState(false);
+  const [modalUsernameEdited, setModalUsernameEdited] = useState(false);
+  const [modalAutoPassword, setModalAutoPassword] = useState(true);
   const [form, setForm] = useState({
     fullName: '',
     admissionNumber: '',
@@ -177,6 +183,8 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
     }
     const curSess = sessions.find((s) => s.is_current) || sessions[0];
     setEditing(null);
+    setModalUsernameEdited(false);
+    setModalAutoPassword(true);
     setForm({
       fullName: '',
       admissionNumber: '',
@@ -202,6 +210,8 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
 
   const openEdit = (st: StudentRecord) => {
     setEditing(st);
+    setModalUsernameEdited(true);
+    setModalAutoPassword(false);
     setForm({
       fullName: st.full_name,
       admissionNumber: st.admission_number,
@@ -276,8 +286,13 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
             guardianPhone: form.guardianPhone,
             previousSchool: form.previousSchool,
             address: form.address,
-            username: form.username,
-            password: form.password,
+            username:
+              form.username.trim() ||
+              buildStudentUsernameCandidate(form.fullName, form.admissionNumber),
+            autoUsername: !modalUsernameEdited,
+            password: modalAutoPassword
+              ? buildDefaultStudentPassword(form.admissionNumber)
+              : form.password,
             photoDataUrl: form.photoDataUrl || undefined,
           },
         });
@@ -375,7 +390,8 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
 
   const handleDownloadTemplate = () => {
     const template =
-      'Full Name,Admission Number,Class,Section,Roll Number,Date of Birth,Gender,Parent/Guardian Name,Parent Contact Number,Address,Username,Password\r\n';
+      'Full Name,Admission Number,Class,Section,Roll Number,Date of Birth,Gender,Parent/Guardian Name,Parent Contact Number,Address,Username,Password\r\n' +
+      'Dilshad Ansari,160,Class 2,,1,,,Ashik Ansari,8871621875,,Dilshad,kgn160\r\n';
     const blob = new Blob(['\uFEFF' + template], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -684,7 +700,17 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                 type="text"
                 required
                 value={form.fullName}
-                onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setForm((prev) => ({
+                    ...prev,
+                    fullName: val,
+                    username:
+                      !editing && !modalUsernameEdited
+                        ? buildStudentUsernameCandidate(val, prev.admissionNumber)
+                        : prev.username,
+                  }));
+                }}
                 className={inputClass}
               />
             </div>
@@ -694,7 +720,21 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                 type="text"
                 required
                 value={form.admissionNumber}
-                onChange={(e) => setForm({ ...form, admissionNumber: e.target.value })}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setForm((prev) => ({
+                    ...prev,
+                    admissionNumber: val,
+                    username:
+                      !editing && !modalUsernameEdited
+                        ? buildStudentUsernameCandidate(prev.fullName, val)
+                        : prev.username,
+                    password:
+                      !editing && modalAutoPassword
+                        ? buildDefaultStudentPassword(val)
+                        : prev.password,
+                  }));
+                }}
                 className={inputClass}
               />
             </div>
@@ -840,26 +880,57 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
 
           <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className={labelClass}>Login Username *</label>
+              <label className={labelClass}>Login Username * (Name only)</label>
               <input
                 type="text"
                 required
                 value={form.username}
-                onChange={(e) => setForm({ ...form, username: e.target.value })}
+                onChange={(e) => {
+                  setModalUsernameEdited(true);
+                  setForm({ ...form, username: e.target.value });
+                }}
                 placeholder="e.g., Dilshad"
                 className={`${inputClass} font-mono`}
               />
             </div>
             {!editing ? (
               <div>
-                <label className={labelClass}>Initial Password * (min 8 chars)</label>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-xs font-medium text-slate-700">
+                    Initial Password *
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={modalAutoPassword}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setModalAutoPassword(checked);
+                        if (checked) {
+                          setForm((prev) => ({
+                            ...prev,
+                            password: buildDefaultStudentPassword(prev.admissionNumber),
+                          }));
+                        }
+                      }}
+                      className="rounded border-slate-300 accent-[#15803D]"
+                    />
+                    <span>Auto: kgn + Adm No.</span>
+                  </label>
+                </div>
                 <input
-                  type="password"
+                  type={modalAutoPassword ? 'text' : 'password'}
                   required
-                  minLength={8}
-                  value={form.password}
+                  minLength={4}
+                  disabled={modalAutoPassword}
+                  value={
+                    modalAutoPassword
+                      ? buildDefaultStudentPassword(form.admissionNumber)
+                      : form.password
+                  }
                   onChange={(e) => setForm({ ...form, password: e.target.value })}
-                  className={inputClass}
+                  placeholder="e.g., kgn160"
+                  className={`${inputClass} font-mono`}
                 />
               </div>
             ) : (
@@ -1198,8 +1269,9 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
             <span>
-              Required: Full Name, Admission Number, Class, Roll Number. (Leave Username &amp;
-              Password blank to auto-set First Name and kgn + Admission No.)
+              Required: Full Name, Admission Number, Class, Roll Number. Username uses only Name
+              (e.g., Dilshad) and Password uses kgn + Admission No. (e.g., kgn160) automatically
+              when blank.
             </span>
             <button
               type="button"

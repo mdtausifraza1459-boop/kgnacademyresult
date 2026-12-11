@@ -255,11 +255,15 @@ export async function ensureSupabaseSeeded(): Promise<void> {
 async function runSeed(): Promise<void> {
   const sb = getSupabase();
 
-  // Check if roles table exists & fast-path check if seeding and v3 credentials migration already completed
+  // Check if roles table exists & fast-path check if seeding and v3/v4 credentials migration already completed
   const { data: settingsRows, error: settingErr } = await sb
     .from('school_settings')
     .select('key, value')
-    .in('key', ['students_roster_seeded_v2', 'students_credentials_v3']);
+    .in('key', [
+      'students_roster_seeded_v2',
+      'students_credentials_v3',
+      'students_credentials_v4',
+    ]);
 
   if (settingErr) {
     throw new SupabaseQueryError(settingErr.message, settingErr.code);
@@ -268,14 +272,20 @@ async function runSeed(): Promise<void> {
   const settingsMap = new Map((settingsRows ?? []).map((r) => [String(r.key), String(r.value)]));
   const v2Seeded = settingsMap.get('students_roster_seeded_v2') === '1';
   const v3Creds = settingsMap.get('students_credentials_v3') === '1';
+  const v4Creds = settingsMap.get('students_credentials_v4') === '1';
 
-  if (v2Seeded && v3Creds) {
+  if (v2Seeded && v3Creds && v4Creds) {
     seedCompleted = true;
     return;
   }
 
   if (v2Seeded && !v3Creds) {
     await migrateExistingStudentCredentials(sb);
+  }
+  if (v2Seeded && !v4Creds) {
+    await migrateDuplicateNameOnlyUsernamesV4(sb);
+  }
+  if (v2Seeded) {
     seedCompleted = true;
     return;
   }
@@ -797,6 +807,11 @@ async function runSeed(): Promise<void> {
         value: '1',
         updated_at: nowIso,
       },
+      {
+        key: 'students_credentials_v4',
+        value: '1',
+        updated_at: nowIso,
+      },
     ],
     { onConflict: 'key' }
   );
@@ -911,6 +926,101 @@ async function migrateExistingStudentCredentials(
       key: 'students_credentials_v3',
       value: '1',
       updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'key' }
+  );
+}
+
+async function migrateDuplicateNameOnlyUsernamesV4(
+  sb: ReturnType<typeof getSupabase>
+): Promise<void> {
+  const { data: studentRole } = await sb
+    .from('roles')
+    .select('id')
+    .eq('code', 'STUDENT')
+    .maybeSingle();
+
+  const studentRoleId = studentRole ? Number(studentRole.id) : null;
+  if (!studentRoleId) return;
+
+  const [allUsers, allStudents] = await Promise.all([
+    fetchAllRows<{
+      id: number;
+      username: string;
+      role_id: number;
+      last_login_at: string | null;
+    }>((from, to) =>
+      sb.from('users').select('id, username, role_id, last_login_at').range(from, to)
+    ),
+    fetchAllRows<{
+      id: number;
+      user_id: number;
+      full_name: string;
+      admission_number: string;
+    }>((from, to) =>
+      sb
+        .from('students')
+        .select('id, user_id, full_name, admission_number')
+        .order('id', { ascending: true })
+        .range(from, to)
+    ),
+  ]);
+
+  const userById = new Map(allUsers.map((u) => [Number(u.id), u]));
+  const takenLower = new Set(
+    allUsers.map((u) => String(u.username || '').trim().toLowerCase()).filter(Boolean)
+  );
+
+  const updates: Array<{ userId: number; username: string }> = [];
+  const nowIso = new Date().toISOString();
+
+  for (const st of allStudents) {
+    const uid = Number(st.user_id);
+    const u = userById.get(uid);
+    if (!u || Number(u.role_id) !== studentRoleId) continue;
+
+    const currentUsername = String(u.username || '');
+    // Only upgrade accounts that got a digit/number fallback when a name-only option exists
+    if (!/[0-9]/.test(currentUsername)) continue;
+
+    takenLower.delete(currentUsername.toLowerCase());
+    const nextUsername = pickUniqueStudentUsername(
+      String(st.full_name || ''),
+      String(st.admission_number || ''),
+      takenLower
+    );
+
+    if (nextUsername !== currentUsername && !/[0-9]/.test(nextUsername)) {
+      updates.push({ userId: uid, username: nextUsername });
+    } else {
+      takenLower.delete(nextUsername.toLowerCase());
+      takenLower.add(currentUsername.toLowerCase());
+    }
+  }
+
+  const BATCH = 20;
+  for (let i = 0; i < updates.length; i += BATCH) {
+    const chunk = updates.slice(i, i + BATCH);
+    const results = await Promise.all(
+      chunk.map((item) =>
+        sb
+          .from('users')
+          .update({ username: item.username, updated_at: nowIso })
+          .eq('id', item.userId)
+      )
+    );
+    for (const r of results) {
+      if (r.error) {
+        throw new SupabaseQueryError(r.error.message, r.error.code);
+      }
+    }
+  }
+
+  await sb.from('school_settings').upsert(
+    {
+      key: 'students_credentials_v4',
+      value: '1',
+      updated_at: nowIso,
     },
     { onConflict: 'key' }
   );

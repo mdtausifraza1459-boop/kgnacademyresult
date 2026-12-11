@@ -20,33 +20,39 @@ export function buildDefaultStudentPassword(admissionNumber: string): string {
 }
 
 /**
- * Builds the primary student username candidate from the student's first name
- * (e.g., "Dilshad Ansari" -> "Dilshad"; "MD ALISHAN" -> "MdAlishan").
+ * Extracts clean alphabetic/alphanumeric name tokens from the student's full name.
+ */
+function getNameTokens(fullName: string): string[] {
+  return fullName
+    .trim()
+    .split(/\s+/)
+    .map((w) => w.replace(/[^a-zA-Z0-9]/g, ''))
+    .filter(Boolean)
+    .map(toTitleCaseToken);
+}
+
+/**
+ * Builds the primary student username candidate strictly from the student's name only
+ * (e.g., "Dilshad Ansari" -> "Dilshad"; "MD ALISHAN" -> "MdAlishan"; "" -> "").
  */
 export function buildStudentUsernameCandidate(
   fullName: string,
   admissionNumber = ''
 ): string {
-  const words = fullName
-    .trim()
-    .split(/\s+/)
-    .map((w) => w.replace(/[^a-zA-Z0-9]/g, ''))
-    .filter(Boolean);
-
-  const admSlug = normalizeAdmissionSlug(admissionNumber);
-
+  const words = getNameTokens(fullName);
   if (words.length === 0) {
-    return buildDefaultStudentPassword(admissionNumber);
+    return '';
   }
 
-  let base = toTitleCaseToken(words[0]);
+  let base = words[0];
   let idx = 1;
   while (base.length < 3 && idx < words.length) {
-    base += toTitleCaseToken(words[idx]);
+    base += words[idx];
     idx += 1;
   }
 
   if (base.length < 3) {
+    const admSlug = normalizeAdmissionSlug(admissionNumber);
     base = `${base}${admSlug || 'std'}`;
   }
 
@@ -54,23 +60,36 @@ export function buildStudentUsernameCandidate(
 }
 
 /**
- * Deterministically picks a unique username (case-insensitive) and registers it in takenLowerSet.
+ * Deterministically picks a unique name-based username (case-insensitive) and registers it:
+ * 1) First name only (e.g., "Dilshad")
+ * 2) Full name without spaces (e.g., "AaliyaPraween") if first name is already taken
+ * 3) Name + admission number only if full name is also taken
  */
 export function pickUniqueStudentUsername(
   fullName: string,
   admissionNumber: string,
   takenLowerSet: Set<string>
 ): string {
-  const base = buildStudentUsernameCandidate(fullName, admissionNumber) || 'student';
-  if (!takenLowerSet.has(base.toLowerCase())) {
-    takenLowerSet.add(base.toLowerCase());
-    return base;
+  const words = getNameTokens(fullName);
+  const firstCandidate = buildStudentUsernameCandidate(fullName, admissionNumber) || 'student';
+
+  if (!takenLowerSet.has(firstCandidate.toLowerCase())) {
+    takenLowerSet.add(firstCandidate.toLowerCase());
+    return firstCandidate;
+  }
+
+  if (words.length > 1) {
+    const fullJoined = words.join('').slice(0, 40);
+    if (fullJoined.length >= 3 && !takenLowerSet.has(fullJoined.toLowerCase())) {
+      takenLowerSet.add(fullJoined.toLowerCase());
+      return fullJoined;
+    }
   }
 
   const admSlug = normalizeAdmissionSlug(admissionNumber);
   if (admSlug) {
     const maxBaseLen = Math.max(3, 40 - admSlug.length);
-    const withAdm = `${base.slice(0, maxBaseLen)}${admSlug}`;
+    const withAdm = `${firstCandidate.slice(0, maxBaseLen)}${admSlug}`;
     if (!takenLowerSet.has(withAdm.toLowerCase())) {
       takenLowerSet.add(withAdm.toLowerCase());
       return withAdm;
@@ -80,7 +99,7 @@ export function pickUniqueStudentUsername(
   let seq = 2;
   while (seq < 10000) {
     const suffix = `_${seq}`;
-    const candidate = `${base.slice(0, Math.max(3, 40 - suffix.length))}${suffix}`;
+    const candidate = `${firstCandidate.slice(0, Math.max(3, 40 - suffix.length))}${suffix}`;
     if (!takenLowerSet.has(candidate.toLowerCase())) {
       takenLowerSet.add(candidate.toLowerCase());
       return candidate;

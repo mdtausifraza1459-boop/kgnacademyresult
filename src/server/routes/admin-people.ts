@@ -1394,7 +1394,11 @@ adminPeopleRouter.post('/students/import/csv', async (req: AuthedRequest, res) =
 
       const username =
         rawUsername || pickUniqueStudentUsername(fullName, admissionNumber, takenLower);
-      const password = rawPassword || buildDefaultStudentPassword(admissionNumber);
+      const password =
+        !rawPassword ||
+        rawPassword.toLowerCase() === admissionNumber.trim().toLowerCase()
+          ? buildDefaultStudentPassword(admissionNumber)
+          : rawPassword;
 
       if (rawUsername) {
         const uErr = validateUsername(username);
