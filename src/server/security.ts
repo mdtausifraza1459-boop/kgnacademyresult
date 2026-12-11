@@ -1,6 +1,12 @@
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
-import { getDb } from './db.ts';
+import {
+  getSupabase,
+  isSupabaseConfigured,
+  SupabaseNotConfiguredError,
+  SupabaseQueryError,
+} from './supabase.ts';
+import { ensureSupabaseSeeded } from './seed-supabase.ts';
 
 export type RoleCode = 'SUPER_ADMIN' | 'TEACHER' | 'STUDENT';
 
@@ -95,37 +101,50 @@ export function hashSessionToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
-export function createSession(userId: number, ipAddress: string | null, userAgent: string | null): {
+export async function createSession(
+  userId: number,
+  ipAddress: string | null,
+  userAgent: string | null
+): Promise<{
   token: string;
   expiresAt: string;
-} {
-  const db = getDb();
+}> {
+  const sb = getSupabase();
   const token = crypto.randomBytes(32).toString('base64url');
   const tokenHash = hashSessionToken(token);
   const expiresAt = new Date(Date.now() + SESSION_DURATION_MS).toISOString();
 
   // Prune expired sessions lazily
-  db.prepare(`DELETE FROM sessions WHERE expires_at <= ?`).run(new Date().toISOString());
+  await sb.from('sessions').delete().lte('expires_at', new Date().toISOString());
 
-  db.prepare(
-    `INSERT INTO sessions (token_hash, user_id, expires_at, ip_address, user_agent)
-     VALUES (?, ?, ?, ?, ?)`
-  ).run(tokenHash, userId, expiresAt, ipAddress, userAgent ? userAgent.slice(0, 255) : null);
+  const { error } = await sb.from('sessions').insert({
+    token_hash: tokenHash,
+    user_id: userId,
+    expires_at: expiresAt,
+    ip_address: ipAddress,
+    user_agent: userAgent ? userAgent.slice(0, 255) : null,
+  });
+
+  if (error) {
+    throw new SupabaseQueryError(error.message, error.code);
+  }
 
   return { token, expiresAt };
 }
 
-export function revokeSessionByHash(tokenHash: string): void {
-  const db = getDb();
-  db.prepare(`DELETE FROM sessions WHERE token_hash = ?`).run(tokenHash);
+export async function revokeSessionByHash(tokenHash: string): Promise<void> {
+  if (!isSupabaseConfigured()) return;
+  const sb = getSupabase();
+  await sb.from('sessions').delete().eq('token_hash', tokenHash);
 }
 
-export function revokeUserSessions(userId: number, exceptTokenHash?: string): void {
-  const db = getDb();
+export async function revokeUserSessions(userId: number, exceptTokenHash?: string): Promise<void> {
+  if (!isSupabaseConfigured()) return;
+  const sb = getSupabase();
   if (exceptTokenHash) {
-    db.prepare(`DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`).run(userId, exceptTokenHash);
+    await sb.from('sessions').delete().eq('user_id', userId).neq('token_hash', exceptTokenHash);
   } else {
-    db.prepare(`DELETE FROM sessions WHERE user_id = ?`).run(userId);
+    await sb.from('sessions').delete().eq('user_id', userId);
   }
 }
 
@@ -218,7 +237,27 @@ export function validateUsername(username: string): string | null {
   return null;
 }
 
-export function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+export function handleRouteError(res: Response, err: unknown, fallbackMessage: string): void {
+  if (err instanceof SupabaseNotConfiguredError) {
+    res.status(503).json({
+      error: err.message,
+      code: 'SUPABASE_NOT_CONFIGURED',
+    });
+    return;
+  }
+  if (err instanceof SupabaseQueryError && err.code === '42501') {
+    res.status(503).json({
+      error:
+        'Supabase service_role permission missing on public tables. Run GRANT USAGE ON SCHEMA public TO service_role; GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO service_role; GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO service_role; in Supabase SQL Editor.',
+      code: 'SUPABASE_PERMISSIONS_MISSING',
+    });
+    return;
+  }
+  console.error(fallbackMessage, err);
+  res.status(500).json({ error: fallbackMessage });
+}
+
+export async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     res.status(401).json({ error: 'Authentication required. Please sign in.' });
@@ -231,99 +270,118 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
     return;
   }
 
+  if (!isSupabaseConfigured()) {
+    res.status(503).json({
+      error: new SupabaseNotConfiguredError().message,
+      code: 'SUPABASE_NOT_CONFIGURED',
+    });
+    return;
+  }
+
   try {
-    const db = getDb();
+    await ensureSupabaseSeeded();
+    const sb = getSupabase();
     const tokenHash = hashSessionToken(token);
     const nowIso = new Date().toISOString();
 
-    const row = db
-      .prepare(
-        `SELECT
-          s.token_hash,
-          s.expires_at,
-          u.id AS user_id,
-          u.username,
-          u.full_name,
-          u.email,
-          u.is_active,
-          u.must_change_password,
-          r.code AS role_code,
-          t.id AS teacher_id,
-          t.status AS teacher_status,
-          st.id AS student_id,
-          st.status AS student_status
-        FROM sessions s
-        JOIN users u ON u.id = s.user_id
-        JOIN roles r ON r.id = u.role_id
-        LEFT JOIN teachers t ON t.user_id = u.id
-        LEFT JOIN students st ON st.user_id = u.id
-        WHERE s.token_hash = ?`
-      )
-      .get(tokenHash) as
-      | {
-          token_hash: string;
-          expires_at: string;
-          user_id: number;
-          username: string;
-          full_name: string;
-          email: string | null;
-          is_active: number;
-          must_change_password: number;
-          role_code: RoleCode;
-          teacher_id: number | null;
-          teacher_status: string | null;
-          student_id: number | null;
-          student_status: string | null;
-        }
-      | undefined;
+    const { data: sess, error: sessErr } = await sb
+      .from('sessions')
+      .select('token_hash, expires_at, user_id')
+      .eq('token_hash', tokenHash)
+      .maybeSingle();
 
-    if (!row) {
+    if (sessErr) {
+      throw new SupabaseQueryError(sessErr.message, sessErr.code);
+    }
+
+    if (!sess) {
       res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
       return;
     }
 
-    if (row.expires_at <= nowIso) {
-      db.prepare(`DELETE FROM sessions WHERE token_hash = ?`).run(tokenHash);
+    if (String(sess.expires_at) <= nowIso) {
+      await sb.from('sessions').delete().eq('token_hash', tokenHash);
       res.status(401).json({ error: 'Session expired. Please sign in again.' });
       return;
     }
 
-    if (!row.is_active) {
-      db.prepare(`DELETE FROM sessions WHERE user_id = ?`).run(row.user_id);
+    const userId = Number(sess.user_id);
+    const { data: userRow, error: userErr } = await sb
+      .from('users')
+      .select('id, username, full_name, email, is_active, must_change_password, role_id')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (userErr || !userRow) {
+      res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
+      return;
+    }
+
+    const { data: roleRow } = await sb
+      .from('roles')
+      .select('code')
+      .eq('id', Number(userRow.role_id))
+      .maybeSingle();
+
+    const roleCode = (roleRow?.code || 'STUDENT') as RoleCode;
+
+    if (!userRow.is_active) {
+      await sb.from('sessions').delete().eq('user_id', userId);
       res.status(403).json({ error: 'Your account has been deactivated. Contact the administrator.' });
       return;
     }
 
-    if (row.role_code === 'SUPER_ADMIN' && !isAllowedAdminEmail(row.email)) {
-      db.prepare(`DELETE FROM sessions WHERE user_id = ?`).run(row.user_id);
+    if (roleCode === 'SUPER_ADMIN' && !isAllowedAdminEmail(userRow.email as string | null)) {
+      await sb.from('sessions').delete().eq('user_id', userId);
       res.status(403).json({
         error: 'Admin access is restricted strictly to authorized Gmail accounts.',
       });
       return;
     }
 
-    if (row.role_code === 'TEACHER' && row.teacher_status && row.teacher_status !== 'ACTIVE') {
-      res.status(403).json({ error: 'This teacher account is inactive.' });
-      return;
+    let teacherId: number | null = null;
+    let studentId: number | null = null;
+
+    if (roleCode === 'TEACHER') {
+      const { data: tRow } = await sb
+        .from('teachers')
+        .select('id, status')
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (tRow) {
+        teacherId = Number(tRow.id);
+        if (tRow.status && tRow.status !== 'ACTIVE') {
+          res.status(403).json({ error: 'This teacher account is inactive.' });
+          return;
+        }
+      }
+    } else if (roleCode === 'STUDENT') {
+      const { data: stRow } = await sb
+        .from('students')
+        .select('id, status')
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (stRow) {
+        studentId = Number(stRow.id);
+      }
     }
 
     req.auth = {
-      userId: row.user_id,
-      username: row.username,
-      fullName: row.full_name,
-      email: row.email,
-      role: row.role_code,
-      isActive: Boolean(row.is_active),
-      mustChangePassword: Boolean(row.must_change_password),
-      teacherId: row.teacher_id ?? null,
-      studentId: row.student_id ?? null,
-      sessionTokenHash: row.token_hash,
+      userId,
+      username: String(userRow.username),
+      fullName: String(userRow.full_name),
+      email: (userRow.email as string | null) ?? null,
+      role: roleCode,
+      isActive: Boolean(userRow.is_active),
+      mustChangePassword: Boolean(userRow.must_change_password),
+      teacherId,
+      studentId,
+      sessionTokenHash: String(sess.token_hash),
     };
 
     next();
   } catch (err) {
-    console.error('Authentication check failed:', err);
-    res.status(500).json({ error: 'Authentication verification error.' });
+    handleRouteError(res, err, 'Authentication verification error.');
   }
 }
 
@@ -343,7 +401,6 @@ export function requireRole(...allowedRoles: RoleCode[]) {
 
 export function csvEscape(value: unknown): string {
   const raw = value === null || value === undefined ? '' : String(value);
-  // Neutralize spreadsheet formula injection
   const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
   if (/[",\r\n]/.test(safe)) {
     return `"${safe.replace(/"/g, '""')}"`;

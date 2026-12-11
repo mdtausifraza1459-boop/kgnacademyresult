@@ -1,6 +1,6 @@
 import { Router } from 'express';
-import { getDb, logActivity, runTransaction } from '../db.ts';
-import { getClientIp, requireAuth, requireRole } from '../security.ts';
+import { fetchAllRows, getSupabase, logActivity, SupabaseQueryError } from '../supabase.ts';
+import { getClientIp, handleRouteError, requireAuth, requireRole } from '../security.ts';
 import type { AuthedRequest } from '../security.ts';
 import {
   buildReportCardPayload,
@@ -16,171 +16,336 @@ import {
 export const teacherRouter = Router();
 teacherRouter.use(requireAuth, requireRole('TEACHER'));
 
-function assertTeacherAssigned(
+async function assertTeacherAssigned(
   teacherId: number,
   academicSessionId: number,
   classId: number,
   subjectId: number,
   sectionId?: number | null
-): { assigned: boolean; restrictedSectionIds: number[] | null } {
-  const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT section_id FROM teacher_assignments
-       WHERE teacher_id = ? AND academic_session_id = ? AND class_id = ? AND subject_id = ? AND is_active = 1`
-    )
-    .all(teacherId, academicSessionId, classId, subjectId) as Array<{ section_id: number | null }>;
+): Promise<{ assigned: boolean; restrictedSectionIds: number[] | null }> {
+  const sb = getSupabase();
+  const { data: rows, error } = await sb
+    .from('teacher_assignments')
+    .select('section_id')
+    .eq('teacher_id', teacherId)
+    .eq('academic_session_id', academicSessionId)
+    .eq('class_id', classId)
+    .eq('subject_id', subjectId)
+    .eq('is_active', 1);
 
-  if (rows.length === 0) {
+  if (error) throw new SupabaseQueryError(error.message, error.code);
+  if (!rows || rows.length === 0) {
     return { assigned: false, restrictedSectionIds: null };
   }
 
-  // If any assignment has section_id = NULL, teacher covers all sections of that class
   if (rows.some((r) => r.section_id === null)) {
     return { assigned: true, restrictedSectionIds: null };
   }
 
-  const allowedSections = rows.map((r) => r.section_id as number);
+  const allowedSections = rows.map((r) => Number(r.section_id));
   if (sectionId && !allowedSections.includes(sectionId)) {
     return { assigned: false, restrictedSectionIds: allowedSections };
   }
   return { assigned: true, restrictedSectionIds: allowedSections };
 }
 
-teacherRouter.get('/dashboard', (req: AuthedRequest, res) => {
+teacherRouter.get('/dashboard', async (req: AuthedRequest, res) => {
   const teacherId = req.auth!.teacherId;
   if (!teacherId) {
     res.status(403).json({ error: 'Teacher profile not found.' });
     return;
   }
   try {
-    const db = getDb();
-    const assignments = db
-      .prepare(
-        `SELECT
-          ta.id, ta.class_id, ta.section_id, ta.subject_id, ta.academic_session_id,
-          c.name AS class_name, sec.name AS section_name,
-          s.name AS subject_name, s.code AS subject_code,
-          acs.name AS session_name, acs.is_current
-         FROM teacher_assignments ta
-         JOIN classes c ON c.id = ta.class_id
-         LEFT JOIN sections sec ON sec.id = ta.section_id
-         JOIN subjects s ON s.id = ta.subject_id
-         JOIN academic_sessions acs ON acs.id = ta.academic_session_id
-         WHERE ta.teacher_id = ? AND ta.is_active = 1 AND s.is_archived = 0
-         ORDER BY acs.is_current DESC, c.numeric_order ASC, s.name ASC`
-      )
-      .all(teacherId) as Array<Record<string, unknown>>;
+    const sb = getSupabase();
+    const [taRows, classesList, sectionsList, subjectsList, sessionsList] = await Promise.all([
+      fetchAllRows<{
+        id: number;
+        class_id: number;
+        section_id: number | null;
+        subject_id: number;
+        academic_session_id: number;
+      }>((from, to) =>
+        sb
+          .from('teacher_assignments')
+          .select('id, class_id, section_id, subject_id, academic_session_id')
+          .eq('teacher_id', teacherId)
+          .eq('is_active', 1)
+          .range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string; numeric_order: number }>((from, to) =>
+        sb.from('classes').select('id, name, numeric_order').range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string }>((from, to) =>
+        sb.from('sections').select('id, name').range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string; code: string; is_archived: number }>((from, to) =>
+        sb.from('subjects').select('id, name, code, is_archived').range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string; is_current: number }>((from, to) =>
+        sb.from('academic_sessions').select('id, name, is_current').range(from, to)
+      ),
+    ]);
+
+    const classMap = new Map(classesList.map((c) => [Number(c.id), c]));
+    const secMap = new Map(sectionsList.map((s) => [Number(s.id), s.name]));
+    const subMap = new Map(subjectsList.map((s) => [Number(s.id), s]));
+    const sessMap = new Map(sessionsList.map((s) => [Number(s.id), s]));
+
+    const assignments = taRows
+      .map((ta) => {
+        const sub = subMap.get(Number(ta.subject_id));
+        const cls = classMap.get(Number(ta.class_id));
+        const sess = sessMap.get(Number(ta.academic_session_id));
+        if (!sub || sub.is_archived || !cls || !sess) return null;
+        return {
+          id: Number(ta.id),
+          class_id: Number(ta.class_id),
+          section_id: ta.section_id ? Number(ta.section_id) : null,
+          subject_id: Number(ta.subject_id),
+          academic_session_id: Number(ta.academic_session_id),
+          class_name: cls.name,
+          class_numeric_order: cls.numeric_order,
+          section_name: ta.section_id ? secMap.get(Number(ta.section_id)) ?? null : null,
+          subject_name: sub.name,
+          subject_code: sub.code,
+          session_name: sess.name,
+          is_current: Number(sess.is_current),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort(
+        (a, b) =>
+          b.is_current - a.is_current ||
+          a.class_numeric_order - b.class_numeric_order ||
+          a.subject_name.localeCompare(b.subject_name)
+      );
 
     const distinctClasses = new Set(assignments.map((a) => `${a.academic_session_id}:${a.class_id}`));
     const distinctSubjects = new Set(assignments.map((a) => a.subject_id));
 
-    const studentCountRow = db
-      .prepare(
-        `SELECT COUNT(DISTINCT se.student_id) AS c
-         FROM teacher_assignments ta
-         JOIN student_enrollments se
-           ON se.academic_session_id = ta.academic_session_id
-          AND se.class_id = ta.class_id
-          AND (ta.section_id IS NULL OR ta.section_id = se.section_id)
-         WHERE ta.teacher_id = ? AND ta.is_active = 1 AND se.status != 'WITHDRAWN'`
-      )
-      .get(teacherId) as { c: number };
+    const assignedSessionIds = Array.from(new Set(assignments.map((a) => a.academic_session_id)));
+    const assignedClassIds = Array.from(new Set(assignments.map((a) => a.class_id)));
 
-    // Count marks ONLY for this teacher's assigned (session, class, subject)
-    const marksStats = db
-      .prepare(
-        `SELECT
-          COUNT(CASE WHEN m.status = 'DRAFT' THEN 1 END) AS draft_count,
-          COUNT(CASE WHEN m.status = 'SUBMITTED' THEN 1 END) AS submitted_count,
-          COUNT(CASE WHEN m.status = 'APPROVED' THEN 1 END) AS approved_count,
-          COUNT(CASE WHEN m.status = 'PUBLISHED' THEN 1 END) AS published_count
-         FROM marks m
-         WHERE EXISTS (
-           SELECT 1 FROM teacher_assignments ta
-           WHERE ta.teacher_id = ?
-             AND ta.is_active = 1
-             AND ta.academic_session_id = m.academic_session_id
-             AND ta.class_id = m.class_id
-             AND ta.subject_id = m.subject_id
-             AND (ta.section_id IS NULL OR ta.section_id = m.section_id)
-         )`
-      )
-      .get(teacherId) as {
-      draft_count: number;
-      submitted_count: number;
-      approved_count: number;
-      published_count: number;
-    };
+    const enrolledStudentIds = new Set<number>();
+    let draftMarks = 0;
+    let submittedMarks = 0;
+    let approvedMarks = 0;
+    let publishedMarks = 0;
+
+    if (assignedSessionIds.length > 0 && assignedClassIds.length > 0) {
+      const [enrollments, marks] = await Promise.all([
+        fetchAllRows<{
+          student_id: number;
+          academic_session_id: number;
+          class_id: number;
+          section_id: number | null;
+        }>((from, to) =>
+          sb
+            .from('student_enrollments')
+            .select('student_id, academic_session_id, class_id, section_id')
+            .in('academic_session_id', assignedSessionIds)
+            .in('class_id', assignedClassIds)
+            .neq('status', 'WITHDRAWN')
+            .range(from, to)
+        ),
+        fetchAllRows<{
+          academic_session_id: number;
+          class_id: number;
+          subject_id: number;
+          section_id: number | null;
+          status: string;
+        }>((from, to) =>
+          sb
+            .from('marks')
+            .select('academic_session_id, class_id, subject_id, section_id, status')
+            .in('academic_session_id', assignedSessionIds)
+            .in('class_id', assignedClassIds)
+            .range(from, to)
+        ),
+      ]);
+
+      for (const se of enrollments) {
+        const matches = assignments.some(
+          (a) =>
+            a.academic_session_id === Number(se.academic_session_id) &&
+            a.class_id === Number(se.class_id) &&
+            (a.section_id === null || a.section_id === (se.section_id ? Number(se.section_id) : null))
+        );
+        if (matches) enrolledStudentIds.add(Number(se.student_id));
+      }
+
+      for (const m of marks) {
+        const matches = assignments.some(
+          (a) =>
+            a.academic_session_id === Number(m.academic_session_id) &&
+            a.class_id === Number(m.class_id) &&
+            a.subject_id === Number(m.subject_id) &&
+            (a.section_id === null || a.section_id === (m.section_id ? Number(m.section_id) : null))
+        );
+        if (!matches) continue;
+        if (m.status === 'DRAFT') draftMarks += 1;
+        else if (m.status === 'SUBMITTED') submittedMarks += 1;
+        else if (m.status === 'APPROVED') approvedMarks += 1;
+        else if (m.status === 'PUBLISHED') publishedMarks += 1;
+      }
+    }
 
     res.json({
       stats: {
         assignedClasses: distinctClasses.size,
         assignedSubjects: distinctSubjects.size,
         totalAssignments: assignments.length,
-        enrolledStudents: studentCountRow.c,
-        draftMarks: marksStats.draft_count,
-        submittedMarks: marksStats.submitted_count,
-        approvedMarks: marksStats.approved_count,
-        publishedMarks: marksStats.published_count,
+        enrolledStudents: enrolledStudentIds.size,
+        draftMarks,
+        submittedMarks,
+        approvedMarks,
+        publishedMarks,
       },
       assignments,
     });
   } catch (err) {
-    console.error('Teacher dashboard error:', err);
-    res.status(500).json({ error: 'Failed to load teacher dashboard.' });
+    handleRouteError(res, err, 'Failed to load teacher dashboard.');
   }
 });
 
-teacherRouter.get('/assignments', (req: AuthedRequest, res) => {
+teacherRouter.get('/assignments', async (req: AuthedRequest, res) => {
   const teacherId = req.auth!.teacherId;
   if (!teacherId) {
     res.status(403).json({ error: 'Teacher profile not found.' });
     return;
   }
   try {
-    const db = getDb();
-    const assignments = db
-      .prepare(
-        `SELECT
-          ta.id, ta.class_id, ta.section_id, ta.subject_id, ta.academic_session_id,
-          c.name AS class_name, sec.name AS section_name,
-          s.name AS subject_name, s.code AS subject_code,
-          acs.name AS session_name, acs.is_current, acs.is_locked,
-          (SELECT COUNT(*) FROM student_enrollments se
-           WHERE se.academic_session_id = ta.academic_session_id
-             AND se.class_id = ta.class_id
-             AND (ta.section_id IS NULL OR ta.section_id = se.section_id)
-             AND se.status != 'WITHDRAWN') AS student_count
-         FROM teacher_assignments ta
-         JOIN classes c ON c.id = ta.class_id
-         LEFT JOIN sections sec ON sec.id = ta.section_id
-         JOIN subjects s ON s.id = ta.subject_id
-         JOIN academic_sessions acs ON acs.id = ta.academic_session_id
-         WHERE ta.teacher_id = ? AND ta.is_active = 1 AND s.is_archived = 0
-         ORDER BY acs.is_current DESC, c.numeric_order ASC, s.name ASC`
-      )
-      .all(teacherId);
+    const sb = getSupabase();
+    const [taRows, classesList, sectionsList, subjectsList, sessionsList] = await Promise.all([
+      fetchAllRows<{
+        id: number;
+        class_id: number;
+        section_id: number | null;
+        subject_id: number;
+        academic_session_id: number;
+      }>((from, to) =>
+        sb
+          .from('teacher_assignments')
+          .select('id, class_id, section_id, subject_id, academic_session_id')
+          .eq('teacher_id', teacherId)
+          .eq('is_active', 1)
+          .range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string; numeric_order: number }>((from, to) =>
+        sb.from('classes').select('id, name, numeric_order').range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string }>((from, to) =>
+        sb.from('sections').select('id, name').range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string; code: string; is_archived: number }>((from, to) =>
+        sb.from('subjects').select('id, name, code, is_archived').range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string; is_current: number; is_locked: number }>((from, to) =>
+        sb.from('academic_sessions').select('id, name, is_current, is_locked').range(from, to)
+      ),
+    ]);
 
-    const examinations = db
-      .prepare(
-        `SELECT DISTINCT e.id, e.academic_session_id, e.exam_type, e.name, e.status, acs.name AS session_name
-         FROM examinations e
-         JOIN academic_sessions acs ON acs.id = e.academic_session_id
-         JOIN teacher_assignments ta ON ta.academic_session_id = e.academic_session_id
-         WHERE ta.teacher_id = ? AND ta.is_active = 1
-         ORDER BY acs.is_current DESC, e.id DESC`
-      )
-      .all(teacherId);
+    const classMap = new Map(classesList.map((c) => [Number(c.id), c]));
+    const secMap = new Map(sectionsList.map((s) => [Number(s.id), s.name]));
+    const subMap = new Map(subjectsList.map((s) => [Number(s.id), s]));
+    const sessMap = new Map(sessionsList.map((s) => [Number(s.id), s]));
 
-    res.json({ assignments, examinations });
+    const sessionIds = Array.from(new Set(taRows.map((t) => Number(t.academic_session_id))));
+    const classIds = Array.from(new Set(taRows.map((t) => Number(t.class_id))));
+
+    const [enrollments, exams] =
+      sessionIds.length > 0 && classIds.length > 0
+        ? await Promise.all([
+            fetchAllRows<{
+              academic_session_id: number;
+              class_id: number;
+              section_id: number | null;
+            }>((from, to) =>
+              sb
+                .from('student_enrollments')
+                .select('academic_session_id, class_id, section_id')
+                .in('academic_session_id', sessionIds)
+                .in('class_id', classIds)
+                .neq('status', 'WITHDRAWN')
+                .range(from, to)
+            ),
+            fetchAllRows<{
+              id: number;
+              academic_session_id: number;
+              exam_type: string;
+              name: string;
+              status: string;
+            }>((from, to) =>
+              sb
+                .from('examinations')
+                .select('id, academic_session_id, exam_type, name, status')
+                .in('academic_session_id', sessionIds)
+                .range(from, to)
+            ),
+          ])
+        : [[], []];
+
+    const assignments = taRows
+      .map((ta) => {
+        const sub = subMap.get(Number(ta.subject_id));
+        const cls = classMap.get(Number(ta.class_id));
+        const sess = sessMap.get(Number(ta.academic_session_id));
+        if (!sub || sub.is_archived || !cls || !sess) return null;
+        const secId = ta.section_id ? Number(ta.section_id) : null;
+        const studentCount = enrollments.filter(
+          (se) =>
+            Number(se.academic_session_id) === Number(ta.academic_session_id) &&
+            Number(se.class_id) === Number(ta.class_id) &&
+            (secId === null || secId === (se.section_id ? Number(se.section_id) : null))
+        ).length;
+
+        return {
+          id: Number(ta.id),
+          class_id: Number(ta.class_id),
+          section_id: secId,
+          subject_id: Number(ta.subject_id),
+          academic_session_id: Number(ta.academic_session_id),
+          class_name: cls.name,
+          class_numeric_order: cls.numeric_order,
+          section_name: secId ? secMap.get(secId) ?? null : null,
+          subject_name: sub.name,
+          subject_code: sub.code,
+          session_name: sess.name,
+          is_current: Number(sess.is_current),
+          is_locked: Number(sess.is_locked),
+          student_count: studentCount,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort(
+        (a, b) =>
+          b.is_current - a.is_current ||
+          a.class_numeric_order - b.class_numeric_order ||
+          a.subject_name.localeCompare(b.subject_name)
+      );
+
+    const enrichedExams = exams
+      .map((e) => {
+        const sess = sessMap.get(Number(e.academic_session_id));
+        return {
+          id: Number(e.id),
+          academic_session_id: Number(e.academic_session_id),
+          exam_type: e.exam_type,
+          name: e.name,
+          status: e.status,
+          session_name: sess?.name || '',
+          is_current: sess ? Number(sess.is_current) : 0,
+        };
+      })
+      .sort((a, b) => b.is_current - a.is_current || b.id - a.id);
+
+    res.json({ assignments, examinations: enrichedExams });
   } catch (err) {
-    console.error('Teacher assignments error:', err);
-    res.status(500).json({ error: 'Failed to load assigned classes and subjects.' });
+    handleRouteError(res, err, 'Failed to load assigned classes and subjects.');
   }
 });
 
-teacherRouter.get('/students', (req: AuthedRequest, res) => {
+teacherRouter.get('/students', async (req: AuthedRequest, res) => {
   const teacherId = req.auth!.teacherId;
   const classId = Number(req.query.classId);
   const academicSessionId = Number(req.query.academicSessionId);
@@ -195,15 +360,17 @@ teacherRouter.get('/students', (req: AuthedRequest, res) => {
   }
 
   try {
-    const db = getDb();
-    const taRows = db
-      .prepare(
-        `SELECT section_id FROM teacher_assignments
-         WHERE teacher_id = ? AND class_id = ? AND academic_session_id = ? AND is_active = 1`
-      )
-      .all(teacherId, classId, academicSessionId) as Array<{ section_id: number | null }>;
+    const sb = getSupabase();
+    const { data: taRows, error: taErr } = await sb
+      .from('teacher_assignments')
+      .select('section_id')
+      .eq('teacher_id', teacherId)
+      .eq('class_id', classId)
+      .eq('academic_session_id', academicSessionId)
+      .eq('is_active', 1);
 
-    if (taRows.length === 0) {
+    if (taErr) throw new SupabaseQueryError(taErr.message, taErr.code);
+    if (!taRows || taRows.length === 0) {
       res.status(403).json({ error: 'You are not assigned to this class.' });
       return;
     }
@@ -211,48 +378,72 @@ teacherRouter.get('/students', (req: AuthedRequest, res) => {
     const coversAll = taRows.some((r) => r.section_id === null);
     const allowedSecIds = taRows.map((r) => r.section_id).filter((x): x is number => x !== null);
 
-    let students: unknown[];
-    if (coversAll) {
-      students = db
-        .prepare(
-          `SELECT st.id, st.student_code, st.full_name, st.admission_number,
-                  se.roll_number, c.name AS class_name, sec.name AS section_name, st.status,
-                  CASE WHEN sp.id IS NOT NULL THEN 1 ELSE 0 END AS has_photo
-           FROM student_enrollments se
-           JOIN students st ON st.id = se.student_id
-           JOIN classes c ON c.id = se.class_id
-           LEFT JOIN sections sec ON sec.id = se.section_id
-           LEFT JOIN student_photographs sp ON sp.student_id = st.id
-           WHERE se.academic_session_id = ? AND se.class_id = ? AND se.status != 'WITHDRAWN'
-           ORDER BY sec.name ASC, se.roll_number ASC, st.full_name ASC`
-        )
-        .all(academicSessionId, classId);
-    } else {
-      const ph = allowedSecIds.map(() => '?').join(',');
-      students = db
-        .prepare(
-          `SELECT st.id, st.student_code, st.full_name, st.admission_number,
-                  se.roll_number, c.name AS class_name, sec.name AS section_name, st.status,
-                  CASE WHEN sp.id IS NOT NULL THEN 1 ELSE 0 END AS has_photo
-           FROM student_enrollments se
-           JOIN students st ON st.id = se.student_id
-           JOIN classes c ON c.id = se.class_id
-           LEFT JOIN sections sec ON sec.id = se.section_id
-           LEFT JOIN student_photographs sp ON sp.student_id = st.id
-           WHERE se.academic_session_id = ? AND se.class_id = ? AND se.section_id IN (${ph}) AND se.status != 'WITHDRAWN'
-           ORDER BY sec.name ASC, se.roll_number ASC, st.full_name ASC`
-        )
-        .all(academicSessionId, classId, ...allowedSecIds);
+    let enrollQuery = sb
+      .from('student_enrollments')
+      .select('student_id, roll_number, section_id')
+      .eq('academic_session_id', academicSessionId)
+      .eq('class_id', classId)
+      .neq('status', 'WITHDRAWN');
+
+    if (!coversAll && allowedSecIds.length > 0) {
+      enrollQuery = enrollQuery.in('section_id', allowedSecIds);
     }
+
+    const { data: enrollments, error: enErr } = await enrollQuery;
+    if (enErr) throw new SupabaseQueryError(enErr.message, enErr.code);
+
+    const studentIds = (enrollments ?? []).map((e) => Number(e.student_id));
+    if (studentIds.length === 0) {
+      res.json({ students: [] });
+      return;
+    }
+
+    const [{ data: stRows }, { data: classRow }, { data: secRows }, { data: photoRows }] =
+      await Promise.all([
+        sb
+          .from('students')
+          .select('id, student_code, full_name, admission_number, status')
+          .in('id', studentIds),
+        sb.from('classes').select('name').eq('id', classId).maybeSingle(),
+        sb.from('sections').select('id, name').eq('class_id', classId),
+        sb.from('student_photographs').select('student_id').in('student_id', studentIds),
+      ]);
+
+    const stMap = new Map((stRows ?? []).map((s) => [Number(s.id), s]));
+    const secMap = new Map((secRows ?? []).map((s) => [Number(s.id), String(s.name)]));
+    const photoSet = new Set((photoRows ?? []).map((p) => Number(p.student_id)));
+
+    const students = (enrollments ?? [])
+      .map((se) => {
+        const st = stMap.get(Number(se.student_id));
+        if (!st) return null;
+        return {
+          id: Number(st.id),
+          student_code: st.student_code,
+          full_name: st.full_name,
+          admission_number: st.admission_number,
+          roll_number: Number(se.roll_number),
+          class_name: classRow?.name || '',
+          section_name: se.section_id ? secMap.get(Number(se.section_id)) ?? null : null,
+          status: st.status,
+          has_photo: photoSet.has(Number(st.id)) ? 1 : 0,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort(
+        (a, b) =>
+          (a.section_name || '').localeCompare(b.section_name || '') ||
+          a.roll_number - b.roll_number ||
+          String(a.full_name).localeCompare(String(b.full_name))
+      );
 
     res.json({ students });
   } catch (err) {
-    console.error('Teacher students error:', err);
-    res.status(500).json({ error: 'Failed to load students.' });
+    handleRouteError(res, err, 'Failed to load students.');
   }
 });
 
-teacherRouter.get('/marks', (req: AuthedRequest, res) => {
+teacherRouter.get('/marks', async (req: AuthedRequest, res) => {
   const teacherId = req.auth!.teacherId;
   const examinationId = Number(req.query.examinationId);
   const classId = Number(req.query.classId);
@@ -269,111 +460,164 @@ teacherRouter.get('/marks', (req: AuthedRequest, res) => {
   }
 
   try {
-    const db = getDb();
-    const exam = db
-      .prepare(`SELECT id, academic_session_id, name, exam_type, status FROM examinations WHERE id = ?`)
-      .get(examinationId) as
-      | { id: number; academic_session_id: number; name: string; exam_type: string; status: string }
-      | undefined;
+    const sb = getSupabase();
+    const { data: exam } = await sb
+      .from('examinations')
+      .select('id, academic_session_id, name, exam_type, status')
+      .eq('id', examinationId)
+      .maybeSingle();
+
     if (!exam) {
       res.status(404).json({ error: 'Examination not found.' });
       return;
     }
 
-    const check = assertTeacherAssigned(teacherId, exam.academic_session_id, classId, subjectId, sectionId);
+    const check = await assertTeacherAssigned(
+      teacherId,
+      Number(exam.academic_session_id),
+      classId,
+      subjectId,
+      sectionId
+    );
     if (!check.assigned) {
       res.status(403).json({ error: 'Access denied: You are not assigned to this subject and class.' });
       return;
     }
 
-    const subjCfg = (db
-      .prepare(
-        `SELECT es.max_marks, es.passing_marks, es.is_optional, s.name, s.code
-         FROM examination_subjects es JOIN subjects s ON s.id = es.subject_id
-         WHERE es.examination_id = ? AND es.class_id = ? AND es.subject_id = ?`
-      )
-      .get(examinationId, classId, subjectId) ||
-      db
-        .prepare(
-          `SELECT cs.max_marks, cs.passing_marks, cs.is_optional, s.name, s.code
-           FROM class_subjects cs JOIN subjects s ON s.id = cs.subject_id
-           WHERE cs.class_id = ? AND cs.subject_id = ?`
-        )
-        .get(classId, subjectId) ||
-      db
-        .prepare(
-          `SELECT default_max_marks AS max_marks, default_passing_marks AS passing_marks, is_optional, name, code
-           FROM subjects WHERE id = ?`
-        )
-        .get(subjectId)) as
-      | { max_marks: number; passing_marks: number; is_optional: number; name: string; code: string }
-      | undefined;
+    const [{ data: subRow }, { data: esRow }, { data: csRow }] = await Promise.all([
+      sb
+        .from('subjects')
+        .select('name, code, default_max_marks, default_passing_marks, is_optional')
+        .eq('id', subjectId)
+        .maybeSingle(),
+      sb
+        .from('examination_subjects')
+        .select('max_marks, passing_marks, is_optional')
+        .eq('examination_id', examinationId)
+        .eq('class_id', classId)
+        .eq('subject_id', subjectId)
+        .maybeSingle(),
+      sb
+        .from('class_subjects')
+        .select('max_marks, passing_marks, is_optional')
+        .eq('class_id', classId)
+        .eq('subject_id', subjectId)
+        .maybeSingle(),
+    ]);
 
-    if (!subjCfg) {
+    if (!subRow) {
       res.status(404).json({ error: 'Subject not found.' });
       return;
     }
 
-    let secFilter = '';
-    const params: Array<number> = [examinationId, subjectId, exam.academic_session_id, classId];
+    const subjCfg = {
+      max_marks: Number(esRow?.max_marks ?? csRow?.max_marks ?? subRow.default_max_marks),
+      passing_marks: Number(esRow?.passing_marks ?? csRow?.passing_marks ?? subRow.default_passing_marks),
+      is_optional: Number(esRow?.is_optional ?? csRow?.is_optional ?? subRow.is_optional),
+      name: String(subRow.name),
+      code: String(subRow.code),
+    };
+
+    let enrollQuery = sb
+      .from('student_enrollments')
+      .select('student_id, roll_number, section_id')
+      .eq('academic_session_id', Number(exam.academic_session_id))
+      .eq('class_id', classId)
+      .neq('status', 'WITHDRAWN');
+
     if (sectionId && Number.isInteger(sectionId)) {
-      secFilter = 'AND se.section_id = ?';
-      params.push(sectionId);
+      enrollQuery = enrollQuery.eq('section_id', sectionId);
     } else if (check.restrictedSectionIds && check.restrictedSectionIds.length > 0) {
-      secFilter = `AND se.section_id IN (${check.restrictedSectionIds.map(() => '?').join(',')})`;
-      params.push(...check.restrictedSectionIds);
+      enrollQuery = enrollQuery.in('section_id', check.restrictedSectionIds);
     }
 
-    const rows = db
-      .prepare(
-        `SELECT
-          se.student_id, se.roll_number, se.section_id, sec.name AS section_name,
-          st.full_name, st.admission_number,
-          m.id AS mark_id, m.max_marks, m.passing_marks, m.marks_obtained,
-          m.is_absent, m.status, m.remarks, m.updated_at
-         FROM student_enrollments se
-         JOIN students st ON st.id = se.student_id
-         LEFT JOIN sections sec ON sec.id = se.section_id
-         LEFT JOIN marks m
-           ON m.student_id = se.student_id
-          AND m.examination_id = ?
-          AND m.academic_session_id = se.academic_session_id
-          AND m.subject_id = ?
-         WHERE se.academic_session_id = ? AND se.class_id = ? AND se.status != 'WITHDRAWN' ${secFilter}
-         ORDER BY sec.name ASC, se.roll_number ASC, st.full_name ASC`
-      )
-      .all(...params) as Array<Record<string, unknown>>;
+    const [{ data: enrollments }, { data: secRows }, marksRows, grading] = await Promise.all([
+      enrollQuery,
+      sb.from('sections').select('id, name').eq('class_id', classId),
+      fetchAllRows<{
+        id: number;
+        student_id: number;
+        max_marks: number;
+        passing_marks: number;
+        marks_obtained: number;
+        is_absent: number;
+        status: string;
+        remarks: string;
+        updated_at: string;
+      }>((from, to) =>
+        sb
+          .from('marks')
+          .select('id, student_id, max_marks, passing_marks, marks_obtained, is_absent, status, remarks, updated_at')
+          .eq('examination_id', examinationId)
+          .eq('academic_session_id', Number(exam.academic_session_id))
+          .eq('subject_id', subjectId)
+          .range(from, to)
+      ),
+      getGradingScales(),
+    ]);
 
-    const grading = getGradingScales();
-    res.json({
-      exam,
-      subjectConfig: subjCfg,
-      rows: rows.map((r) => {
-        const maxM = r.max_marks !== null && r.max_marks !== undefined ? Number(r.max_marks) : subjCfg.max_marks;
-        const passM =
-          r.passing_marks !== null && r.passing_marks !== undefined
-            ? Number(r.passing_marks)
-            : subjCfg.passing_marks;
-        const hasMark = r.mark_id !== null && r.mark_id !== undefined;
-        const obtained = hasMark ? Number(r.marks_obtained) : null;
-        const pct = hasMark && obtained !== null ? calculateSubjectPercentage(r.is_absent ? 0 : obtained, maxM) : null;
+    const studentIds = (enrollments ?? []).map((e) => Number(e.student_id));
+    const stRows =
+      studentIds.length > 0
+        ? await fetchAllRows<{ id: number; full_name: string; admission_number: string }>((from, to) =>
+            sb.from('students').select('id, full_name, admission_number').in('id', studentIds).range(from, to)
+          )
+        : [];
+
+    const stMap = new Map(stRows.map((s) => [Number(s.id), s]));
+    const secMap = new Map((secRows ?? []).map((s) => [Number(s.id), String(s.name)]));
+    const markByStudent = new Map(marksRows.map((m) => [Number(m.student_id), m]));
+
+    const rows = (enrollments ?? [])
+      .map((se) => {
+        const sid = Number(se.student_id);
+        const st = stMap.get(sid);
+        if (!st) return null;
+        const m = markByStudent.get(sid);
+        const secName = se.section_id ? secMap.get(Number(se.section_id)) ?? null : null;
+        const maxM = m ? Number(m.max_marks) : subjCfg.max_marks;
+        const passM = m ? Number(m.passing_marks) : subjCfg.passing_marks;
+        const hasMark = Boolean(m);
+        const obtained = m ? Number(m.marks_obtained) : null;
+        const isAbsent = m ? Number(m.is_absent) : 0;
+        const pct =
+          hasMark && obtained !== null
+            ? calculateSubjectPercentage(isAbsent ? 0 : obtained, maxM)
+            : null;
         return {
-          ...r,
+          student_id: sid,
+          roll_number: Number(se.roll_number),
+          section_id: se.section_id ? Number(se.section_id) : null,
+          section_name: secName,
+          full_name: st.full_name,
+          admission_number: st.admission_number,
+          mark_id: m ? Number(m.id) : null,
           max_marks: maxM,
           passing_marks: passM,
+          marks_obtained: obtained,
+          is_absent: isAbsent,
+          status: m ? m.status : 'NOT_ENTERED',
+          remarks: m ? m.remarks : '',
+          updated_at: m ? m.updated_at : null,
           percentage: pct,
-          grade: pct !== null ? (r.is_absent ? 'AB' : resolveGrade(pct, grading).grade) : null,
-          status: hasMark ? r.status : 'NOT_ENTERED',
+          grade: pct !== null ? (isAbsent ? 'AB' : resolveGrade(pct, grading).grade) : null,
         };
-      }),
-    });
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort(
+        (a, b) =>
+          (a.section_name || '').localeCompare(b.section_name || '') ||
+          a.roll_number - b.roll_number ||
+          String(a.full_name).localeCompare(String(b.full_name))
+      );
+
+    res.json({ exam, subjectConfig: subjCfg, rows });
   } catch (err) {
-    console.error('Teacher marks fetch error:', err);
-    res.status(500).json({ error: 'Failed to load marks sheet.' });
+    handleRouteError(res, err, 'Failed to load marks sheet.');
   }
 });
 
-teacherRouter.post('/marks/save', (req: AuthedRequest, res) => {
+teacherRouter.post('/marks/save', async (req: AuthedRequest, res) => {
   const teacherId = req.auth!.teacherId;
   const { examinationId, classId, subjectId, mode, entries, maxMarks, passingMarks } = req.body ?? {};
   // Teachers can ONLY save as DRAFT or SUBMITTED — NEVER APPROVED or PUBLISHED!
@@ -386,255 +630,300 @@ teacherRouter.post('/marks/save', (req: AuthedRequest, res) => {
     res.status(403).json({ error: 'Teacher profile not found.' });
     return;
   }
-  if (!Number.isInteger(examId) || !Number.isInteger(cid) || !Number.isInteger(subId) || !Array.isArray(entries)) {
+  if (
+    !Number.isInteger(examId) ||
+    !Number.isInteger(cid) ||
+    !Number.isInteger(subId) ||
+    !Array.isArray(entries)
+  ) {
     res.status(400).json({ error: 'Valid examination, class, subject, and entries are required.' });
     return;
   }
 
   try {
-    const result = runTransaction((db) => {
-      const exam = db
-        .prepare(`SELECT id, academic_session_id, status FROM examinations WHERE id = ?`)
-        .get(examId) as { id: number; academic_session_id: number; status: string } | undefined;
-      if (!exam) throw new Error('VALIDATION:Examination not found.');
+    const sb = getSupabase();
+    const { data: exam } = await sb
+      .from('examinations')
+      .select('id, academic_session_id, status')
+      .eq('id', examId)
+      .maybeSingle();
 
-      const sess = db
-        .prepare(`SELECT is_locked FROM academic_sessions WHERE id = ?`)
-        .get(exam.academic_session_id) as { is_locked: number } | undefined;
-      if (sess?.is_locked) {
-        throw new Error('VALIDATION:This academic session is locked.');
+    if (!exam) {
+      res.status(400).json({ error: 'Examination not found.' });
+      return;
+    }
+
+    const sessionId = Number(exam.academic_session_id);
+    const { data: sess } = await sb
+      .from('academic_sessions')
+      .select('is_locked')
+      .eq('id', sessionId)
+      .maybeSingle();
+    if (sess?.is_locked) {
+      res.status(400).json({ error: 'This academic session is locked.' });
+      return;
+    }
+
+    const check = await assertTeacherAssigned(teacherId, sessionId, cid, subId);
+    if (!check.assigned) {
+      res.status(403).json({ error: 'You are not assigned to this subject and class.' });
+      return;
+    }
+
+    const [{ data: esRow }, { data: csRow }, { data: subRow }] = await Promise.all([
+      sb
+        .from('examination_subjects')
+        .select('max_marks, passing_marks, is_optional')
+        .eq('examination_id', examId)
+        .eq('class_id', cid)
+        .eq('subject_id', subId)
+        .maybeSingle(),
+      sb
+        .from('class_subjects')
+        .select('max_marks, passing_marks, is_optional')
+        .eq('class_id', cid)
+        .eq('subject_id', subId)
+        .maybeSingle(),
+      sb
+        .from('subjects')
+        .select('default_max_marks, default_passing_marks, is_optional')
+        .eq('id', subId)
+        .maybeSingle(),
+    ]);
+
+    if (!subRow) {
+      res.status(400).json({ error: 'Subject configuration not found.' });
+      return;
+    }
+
+    const subjCfg = {
+      max_marks: Number(esRow?.max_marks ?? csRow?.max_marks ?? subRow.default_max_marks),
+      passing_marks: Number(esRow?.passing_marks ?? csRow?.passing_marks ?? subRow.default_passing_marks),
+      is_optional: Number(esRow?.is_optional ?? csRow?.is_optional ?? subRow.is_optional),
+    };
+
+    let effectiveMax = subjCfg.max_marks;
+    if (maxMarks !== undefined && maxMarks !== null && String(maxMarks).trim() !== '') {
+      const parsedMax = Number(maxMarks);
+      if (!Number.isFinite(parsedMax) || parsedMax <= 0 || parsedMax > 100000) {
+        res.status(400).json({ error: 'Maximum marks must be a positive number up to 100000.' });
+        return;
       }
+      effectiveMax = roundPercentage(parsedMax);
+    }
 
-      const check = assertTeacherAssigned(teacherId, exam.academic_session_id, cid, subId);
-      if (!check.assigned) {
-        throw new Error('FORBIDDEN:You are not assigned to this subject and class.');
+    let highestEntered = 0;
+    for (const entry of entries) {
+      if (Boolean(entry?.isAbsent)) continue;
+      const rawVal = entry?.marksObtained;
+      if (rawVal === null || rawVal === undefined || rawVal === '') continue;
+      const marksVal = Number(rawVal);
+      if (!Number.isFinite(marksVal) || marksVal < 0 || marksVal > 100000) {
+        res.status(400).json({ error: 'Marks obtained must be 0 or greater (up to 100000).' });
+        return;
       }
+      if (marksVal > highestEntered) highestEntered = marksVal;
+    }
 
-      const subjCfg = (db
-        .prepare(
-          `SELECT max_marks, passing_marks, is_optional FROM examination_subjects
-           WHERE examination_id = ? AND class_id = ? AND subject_id = ?`
-        )
-        .get(examId, cid, subId) ||
-        db
-          .prepare(`SELECT max_marks, passing_marks, is_optional FROM class_subjects WHERE class_id = ? AND subject_id = ?`)
-          .get(cid, subId) ||
-        db
-          .prepare(`SELECT default_max_marks AS max_marks, default_passing_marks AS passing_marks, is_optional FROM subjects WHERE id = ?`)
-          .get(subId)) as { max_marks: number; passing_marks: number; is_optional: number } | undefined;
+    if (highestEntered > effectiveMax) {
+      effectiveMax = roundPercentage(highestEntered);
+    }
 
-      if (!subjCfg) throw new Error('VALIDATION:Subject configuration not found.');
-
-      let effectiveMax = subjCfg.max_marks;
-      if (maxMarks !== undefined && maxMarks !== null && String(maxMarks).trim() !== '') {
-        const parsedMax = Number(maxMarks);
-        if (!Number.isFinite(parsedMax) || parsedMax <= 0 || parsedMax > 100000) {
-          throw new Error('VALIDATION:Maximum marks must be a positive number up to 100000.');
-        }
-        effectiveMax = roundPercentage(parsedMax);
+    let effectivePassing = subjCfg.passing_marks;
+    if (passingMarks !== undefined && passingMarks !== null && String(passingMarks).trim() !== '') {
+      const parsedPass = Number(passingMarks);
+      if (!Number.isFinite(parsedPass) || parsedPass < 0 || parsedPass > effectiveMax) {
+        res.status(400).json({ error: `Passing marks must be between 0 and ${effectiveMax}.` });
+        return;
       }
+      effectivePassing = roundPercentage(parsedPass);
+    } else if (effectiveMax !== subjCfg.max_marks) {
+      const ratio = subjCfg.max_marks > 0 ? subjCfg.passing_marks / subjCfg.max_marks : 0.33;
+      effectivePassing = Math.min(effectiveMax, Math.round(effectiveMax * ratio));
+    } else if (effectivePassing > effectiveMax) {
+      effectivePassing = effectiveMax;
+    }
 
-      // Inspect non-absent marks so any value uploaded by the teacher is accepted without a 0-100 cap
-      let highestEntered = 0;
-      for (const entry of entries) {
-        if (Boolean(entry?.isAbsent)) continue;
-        const rawVal = entry?.marksObtained;
-        if (rawVal === null || rawVal === undefined || rawVal === '') continue;
-        const marksVal = Number(rawVal);
-        if (!Number.isFinite(marksVal) || marksVal < 0 || marksVal > 100000) {
-          throw new Error('VALIDATION:Marks obtained must be 0 or greater (up to 100000).');
-        }
-        if (marksVal > highestEntered) highestEntered = marksVal;
-      }
+    const nowIso = new Date().toISOString();
 
-      if (highestEntered > effectiveMax) {
-        effectiveMax = roundPercentage(highestEntered);
-      }
-
-      let effectivePassing = subjCfg.passing_marks;
-      if (passingMarks !== undefined && passingMarks !== null && String(passingMarks).trim() !== '') {
-        const parsedPass = Number(passingMarks);
-        if (!Number.isFinite(parsedPass) || parsedPass < 0 || parsedPass > effectiveMax) {
-          throw new Error(`VALIDATION:Passing marks must be between 0 and ${effectiveMax}.`);
-        }
-        effectivePassing = roundPercentage(parsedPass);
-      } else if (effectiveMax !== subjCfg.max_marks) {
-        const ratio = subjCfg.max_marks > 0 ? subjCfg.passing_marks / subjCfg.max_marks : 0.33;
-        effectivePassing = Math.min(effectiveMax, Math.round(effectiveMax * ratio));
-      } else if (effectivePassing > effectiveMax) {
-        effectivePassing = effectiveMax;
-      }
-
-      if (effectiveMax !== subjCfg.max_marks || effectivePassing !== subjCfg.passing_marks) {
-        db.prepare(
-          `INSERT INTO examination_subjects (examination_id, class_id, subject_id, max_marks, passing_marks, is_optional)
-           VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT (examination_id, class_id, subject_id) DO UPDATE SET
-             max_marks = excluded.max_marks,
-             passing_marks = excluded.passing_marks`
-        ).run(examId, cid, subId, effectiveMax, effectivePassing, subjCfg.is_optional ? 1 : 0);
-
-        db.prepare(
-          `UPDATE marks
-           SET max_marks = ?, passing_marks = ?, updated_at = ?
-           WHERE examination_id = ? AND academic_session_id = ? AND class_id = ? AND subject_id = ?
-             AND status IN ('DRAFT', 'SUBMITTED')`
-        ).run(
-          effectiveMax,
-          effectivePassing,
-          new Date().toISOString(),
-          examId,
-          exam.academic_session_id,
-          cid,
-          subId
-        );
-      }
-
-      const nowIso = new Date().toISOString();
-      let count = 0;
-
-      const upsert = db.prepare(
-        `INSERT INTO marks (
-          student_id, subject_id, examination_id, academic_session_id, class_id, section_id,
-          max_marks, passing_marks, marks_obtained, is_absent, status,
-          entered_by, submitted_at, remarks, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (student_id, subject_id, examination_id, academic_session_id) DO UPDATE SET
-          max_marks = excluded.max_marks,
-          passing_marks = excluded.passing_marks,
-          marks_obtained = excluded.marks_obtained,
-          is_absent = excluded.is_absent,
-          status = excluded.status,
-          entered_by = excluded.entered_by,
-          submitted_at = COALESCE(excluded.submitted_at, marks.submitted_at),
-          remarks = excluded.remarks,
-          updated_at = excluded.updated_at`
+    if (effectiveMax !== subjCfg.max_marks || effectivePassing !== subjCfg.passing_marks) {
+      await sb.from('examination_subjects').upsert(
+        {
+          examination_id: examId,
+          class_id: cid,
+          subject_id: subId,
+          max_marks: effectiveMax,
+          passing_marks: effectivePassing,
+          is_optional: subjCfg.is_optional ? 1 : 0,
+        },
+        { onConflict: 'examination_id,class_id,subject_id' }
       );
 
-      for (const entry of entries) {
-        const studentId = Number(entry.studentId);
-        if (!Number.isInteger(studentId) || studentId <= 0) continue;
+      await sb
+        .from('marks')
+        .update({ max_marks: effectiveMax, passing_marks: effectivePassing, updated_at: nowIso })
+        .eq('examination_id', examId)
+        .eq('academic_session_id', sessionId)
+        .eq('class_id', cid)
+        .eq('subject_id', subId)
+        .in('status', ['DRAFT', 'SUBMITTED']);
+    }
 
-        const isAbsent = Boolean(entry.isAbsent);
-        const rawVal = entry.marksObtained;
-        if (!isAbsent && (rawVal === null || rawVal === undefined || rawVal === '')) {
-          continue;
-        }
-        const marksVal = isAbsent ? 0 : Number(rawVal);
-        if (!Number.isFinite(marksVal) || marksVal < 0 || marksVal > effectiveMax) {
-          throw new Error(`VALIDATION:Marks must be between 0 and ${effectiveMax}.`);
-        }
+    const [enrollRows, existingMarks] = await Promise.all([
+      fetchAllRows<{ student_id: number; section_id: number | null }>((from, to) =>
+        sb
+          .from('student_enrollments')
+          .select('student_id, section_id')
+          .eq('academic_session_id', sessionId)
+          .eq('class_id', cid)
+          .range(from, to)
+      ),
+      fetchAllRows<{ student_id: number; status: string; submitted_at: string | null }>((from, to) =>
+        sb
+          .from('marks')
+          .select('student_id, status, submitted_at')
+          .eq('examination_id', examId)
+          .eq('academic_session_id', sessionId)
+          .eq('subject_id', subId)
+          .range(from, to)
+      ),
+    ]);
 
-        const enroll = db
-          .prepare(
-            `SELECT section_id FROM student_enrollments
-             WHERE student_id = ? AND academic_session_id = ? AND class_id = ?`
-          )
-          .get(studentId, exam.academic_session_id, cid) as { section_id: number | null } | undefined;
-        if (!enroll) {
-          throw new Error('VALIDATION:One or more students are not enrolled in this class.');
-        }
+    const enrollMap = new Map(
+      enrollRows.map((e) => [Number(e.student_id), e.section_id ? Number(e.section_id) : null])
+    );
+    const existingMarkMap = new Map(existingMarks.map((m) => [Number(m.student_id), m]));
 
-        if (
-          check.restrictedSectionIds &&
-          (enroll.section_id === null || !check.restrictedSectionIds.includes(enroll.section_id))
-        ) {
-          throw new Error('FORBIDDEN:You are not assigned to this student’s section.');
-        }
+    const upserts: Array<Record<string, unknown>> = [];
+    for (const entry of entries) {
+      const studentId = Number(entry.studentId);
+      if (!Number.isInteger(studentId) || studentId <= 0) continue;
 
-        const existingMark = db
-          .prepare(
-            `SELECT status FROM marks
-             WHERE student_id = ? AND subject_id = ? AND examination_id = ? AND academic_session_id = ?`
-          )
-          .get(studentId, subId, examId, exam.academic_session_id) as { status: string } | undefined;
-
-        if (existingMark && (existingMark.status === 'APPROVED' || existingMark.status === 'PUBLISHED')) {
-          continue; // Locked once approved or published; cannot be overwritten by teacher
-        }
-
-        upsert.run(
-          studentId,
-          subId,
-          examId,
-          exam.academic_session_id,
-          cid,
-          enroll.section_id,
-          effectiveMax,
-          effectivePassing,
-          roundPercentage(marksVal),
-          isAbsent ? 1 : 0,
-          targetStatus,
-          req.auth!.userId,
-          targetStatus === 'SUBMITTED' ? nowIso : null,
-          typeof entry.remarks === 'string' ? entry.remarks.trim().slice(0, 200) : '',
-          nowIso
-        );
-        count += 1;
+      const isAbsent = Boolean(entry.isAbsent);
+      const rawVal = entry.marksObtained;
+      if (!isAbsent && (rawVal === null || rawVal === undefined || rawVal === '')) {
+        continue;
+      }
+      const marksVal = isAbsent ? 0 : Number(rawVal);
+      if (!Number.isFinite(marksVal) || marksVal < 0 || marksVal > effectiveMax) {
+        res.status(400).json({ error: `Marks must be between 0 and ${effectiveMax}.` });
+        return;
       }
 
-      return { count, maxMarks: effectiveMax, passingMarks: effectivePassing };
-    });
+      if (!enrollMap.has(studentId)) {
+        res.status(400).json({ error: 'One or more students are not enrolled in this class.' });
+        return;
+      }
+      const studentSectionId = enrollMap.get(studentId) ?? null;
 
-    logActivity({
+      if (
+        check.restrictedSectionIds &&
+        (studentSectionId === null || !check.restrictedSectionIds.includes(studentSectionId))
+      ) {
+        res.status(403).json({ error: 'You are not assigned to this student’s section.' });
+        return;
+      }
+
+      const prevMark = existingMarkMap.get(studentId);
+      if (prevMark && (prevMark.status === 'APPROVED' || prevMark.status === 'PUBLISHED')) {
+        continue;
+      }
+
+      upserts.push({
+        student_id: studentId,
+        subject_id: subId,
+        examination_id: examId,
+        academic_session_id: sessionId,
+        class_id: cid,
+        section_id: studentSectionId,
+        max_marks: effectiveMax,
+        passing_marks: effectivePassing,
+        marks_obtained: roundPercentage(marksVal),
+        is_absent: isAbsent ? 1 : 0,
+        status: targetStatus,
+        entered_by: req.auth!.userId,
+        submitted_at: targetStatus === 'SUBMITTED' ? nowIso : (prevMark?.submitted_at ?? null),
+        remarks: typeof entry.remarks === 'string' ? entry.remarks.trim().slice(0, 200) : '',
+        updated_at: nowIso,
+      });
+    }
+
+    if (upserts.length > 0) {
+      const { error: upErr } = await sb.from('marks').upsert(upserts, {
+        onConflict: 'student_id,subject_id,examination_id,academic_session_id',
+      });
+      if (upErr) throw new SupabaseQueryError(upErr.message, upErr.code);
+    }
+
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: 'TEACHER',
       action: targetStatus === 'SUBMITTED' ? 'TEACHER_SUBMIT_MARKS' : 'TEACHER_SAVE_DRAFT',
       entityType: 'marks',
       entityId: `${examId}:${cid}:${subId}`,
-      summary: `Teacher ${req.auth!.username} saved ${result.count} mark(s) (Max ${result.maxMarks}) as ${targetStatus}.`,
+      summary: `Teacher ${req.auth!.username} saved ${upserts.length} mark(s) (Max ${effectiveMax}) as ${targetStatus}.`,
       ipAddress: getClientIp(req),
     });
 
     res.json({
       ok: true,
-      savedCount: result.count,
+      savedCount: upserts.length,
       status: targetStatus,
-      maxMarks: result.maxMarks,
-      passingMarks: result.passingMarks,
+      maxMarks: effectiveMax,
+      passingMarks: effectivePassing,
     });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '';
-    if (msg.startsWith('FORBIDDEN:')) {
-      res.status(403).json({ error: msg.slice(10) });
-      return;
-    }
-    if (msg.startsWith('VALIDATION:')) {
-      res.status(400).json({ error: msg.slice(11) });
-      return;
-    }
-    console.error('Teacher marks save error:', err);
-    res.status(500).json({ error: 'Failed to save marks.' });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to save marks.');
   }
 });
 
-teacherRouter.get('/profile', (req: AuthedRequest, res) => {
+teacherRouter.get('/profile', async (req: AuthedRequest, res) => {
   const teacherId = req.auth!.teacherId;
   if (!teacherId) {
     res.status(404).json({ error: 'Teacher profile not found.' });
     return;
   }
   try {
-    const db = getDb();
-    const profile = db
-      .prepare(
-        `SELECT t.id, t.teacher_code, t.full_name, t.qualification, t.phone, t.email, t.address, t.status,
-                CASE WHEN t.photo_filename IS NOT NULL THEN 1 ELSE 0 END AS has_photo,
-                u.username, u.last_login_at
-         FROM teachers t JOIN users u ON u.id = t.user_id
-         WHERE t.id = ?`
-      )
-      .get(teacherId);
-    res.json({ profile });
+    const sb = getSupabase();
+    const { data: tRow } = await sb
+      .from('teachers')
+      .select('id, teacher_code, user_id, full_name, qualification, phone, email, address, status, photo_filename')
+      .eq('id', teacherId)
+      .maybeSingle();
+
+    if (!tRow) {
+      res.json({ profile: null });
+      return;
+    }
+
+    const { data: uRow } = await sb
+      .from('users')
+      .select('username, last_login_at')
+      .eq('id', Number(tRow.user_id))
+      .maybeSingle();
+
+    res.json({
+      profile: {
+        id: Number(tRow.id),
+        teacher_code: tRow.teacher_code,
+        full_name: tRow.full_name,
+        qualification: tRow.qualification,
+        phone: tRow.phone,
+        email: tRow.email,
+        address: tRow.address,
+        status: tRow.status,
+        has_photo: tRow.photo_filename ? 1 : 0,
+        username: uRow?.username || req.auth!.username,
+        last_login_at: uRow?.last_login_at || null,
+      },
+    });
   } catch (err) {
-    console.error('Teacher profile error:', err);
-    res.status(500).json({ error: 'Failed to load profile.' });
+    handleRouteError(res, err, 'Failed to load profile.');
   }
 });
 
-// Permitted personal fields only — teacher cannot modify role, username, status, or assignments!
-teacherRouter.put('/profile', (req: AuthedRequest, res) => {
+teacherRouter.put('/profile', async (req: AuthedRequest, res) => {
   const teacherId = req.auth!.teacherId;
   if (!teacherId) {
     res.status(404).json({ error: 'Teacher profile not found.' });
@@ -648,25 +937,25 @@ teacherRouter.put('/profile', (req: AuthedRequest, res) => {
   }
 
   try {
-    const db = getDb();
+    const sb = getSupabase();
     const now = new Date().toISOString();
-    db.prepare(
-      `UPDATE teachers SET phone = ?, email = ?, address = ?, qualification = ?, updated_at = ? WHERE id = ?`
-    ).run(
-      typeof phone === 'string' ? phone.trim().slice(0, 40) : '',
-      cleanEmail,
-      typeof address === 'string' ? address.trim().slice(0, 300) : '',
-      typeof qualification === 'string' ? qualification.trim().slice(0, 120) : '',
-      now,
-      teacherId
-    );
-    db.prepare(`UPDATE users SET email = ?, updated_at = ? WHERE id = ?`).run(
-      cleanEmail || null,
-      now,
-      req.auth!.userId
-    );
+    await sb
+      .from('teachers')
+      .update({
+        phone: typeof phone === 'string' ? phone.trim().slice(0, 40) : '',
+        email: cleanEmail,
+        address: typeof address === 'string' ? address.trim().slice(0, 300) : '',
+        qualification: typeof qualification === 'string' ? qualification.trim().slice(0, 120) : '',
+        updated_at: now,
+      })
+      .eq('id', teacherId);
 
-    logActivity({
+    await sb
+      .from('users')
+      .update({ email: cleanEmail || null, updated_at: now })
+      .eq('id', req.auth!.userId);
+
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: 'TEACHER',
@@ -679,8 +968,7 @@ teacherRouter.put('/profile', (req: AuthedRequest, res) => {
 
     res.json({ ok: true });
   } catch (err) {
-    console.error('Teacher profile update error:', err);
-    res.status(500).json({ error: 'Failed to update profile.' });
+    handleRouteError(res, err, 'Failed to update profile.');
   }
 });
 
@@ -690,96 +978,168 @@ teacherRouter.put('/profile', (req: AuthedRequest, res) => {
 export const studentRouter = Router();
 studentRouter.use(requireAuth, requireRole('STUDENT'));
 
-studentRouter.get('/profile', (req: AuthedRequest, res) => {
+studentRouter.get('/profile', async (req: AuthedRequest, res) => {
   const studentId = req.auth!.studentId;
   if (!studentId) {
     res.status(404).json({ error: 'Student profile not found.' });
     return;
   }
   try {
-    const db = getDb();
-    const profile = db
-      .prepare(
-        `SELECT
-          st.id, st.student_code, st.full_name, st.admission_number,
-          st.current_roll_number, st.date_of_birth, st.gender,
-          st.guardian_name, st.guardian_phone, st.address, st.status,
-          c.name AS class_name, sec.name AS section_name,
-          u.username, u.last_login_at,
-          CASE WHEN sp.id IS NOT NULL THEN 1 ELSE 0 END AS has_photo
-         FROM students st
-         JOIN users u ON u.id = st.user_id
-         LEFT JOIN classes c ON c.id = st.current_class_id
-         LEFT JOIN sections sec ON sec.id = st.current_section_id
-         LEFT JOIN student_photographs sp ON sp.student_id = st.id
-         WHERE st.id = ?`
-      )
-      .get(studentId);
+    const sb = getSupabase();
+    const [{ data: st }, { data: photo }, { data: rawEnrolls }, classes, sections, sessions] =
+      await Promise.all([
+        sb.from('students').select('*').eq('id', studentId).maybeSingle(),
+        sb.from('student_photographs').select('id').eq('student_id', studentId).maybeSingle(),
+        sb
+          .from('student_enrollments')
+          .select('id, academic_session_id, class_id, section_id, roll_number, status')
+          .eq('student_id', studentId)
+          .order('id', { ascending: false }),
+        fetchAllRows<{ id: number; name: string }>((from, to) =>
+          sb.from('classes').select('id, name').range(from, to)
+        ),
+        fetchAllRows<{ id: number; name: string }>((from, to) =>
+          sb.from('sections').select('id, name').range(from, to)
+        ),
+        fetchAllRows<{ id: number; name: string }>((from, to) =>
+          sb.from('academic_sessions').select('id, name').range(from, to)
+        ),
+      ]);
 
-    const enrollments = db
-      .prepare(
-        `SELECT se.id, se.academic_session_id, acs.name AS session_name,
-                c.name AS class_name, sec.name AS section_name,
-                se.roll_number, se.status
-         FROM student_enrollments se
-         JOIN academic_sessions acs ON acs.id = se.academic_session_id
-         JOIN classes c ON c.id = se.class_id
-         LEFT JOIN sections sec ON sec.id = se.section_id
-         WHERE se.student_id = ?
-         ORDER BY se.id DESC`
-      )
-      .all(studentId);
+    if (!st) {
+      res.status(404).json({ error: 'Student profile not found.' });
+      return;
+    }
+
+    const { data: uRow } = await sb
+      .from('users')
+      .select('username, last_login_at')
+      .eq('id', Number(st.user_id))
+      .maybeSingle();
+
+    const classMap = new Map(classes.map((c) => [Number(c.id), c.name]));
+    const secMap = new Map(sections.map((s) => [Number(s.id), s.name]));
+    const sessMap = new Map(sessions.map((s) => [Number(s.id), s.name]));
+
+    const profile = {
+      id: Number(st.id),
+      student_code: st.student_code,
+      full_name: st.full_name,
+      admission_number: st.admission_number,
+      current_roll_number: st.current_roll_number,
+      date_of_birth: st.date_of_birth,
+      gender: st.gender,
+      guardian_name: st.guardian_name,
+      guardian_phone: st.guardian_phone,
+      address: st.address,
+      status: st.status,
+      class_name: st.current_class_id ? classMap.get(Number(st.current_class_id)) ?? null : null,
+      section_name: st.current_section_id ? secMap.get(Number(st.current_section_id)) ?? null : null,
+      username: uRow?.username || req.auth!.username,
+      last_login_at: uRow?.last_login_at || null,
+      has_photo: photo ? 1 : 0,
+    };
+
+    const enrollments = (rawEnrolls ?? []).map((se) => ({
+      id: Number(se.id),
+      academic_session_id: Number(se.academic_session_id),
+      session_name: sessMap.get(Number(se.academic_session_id)) || '',
+      class_name: classMap.get(Number(se.class_id)) || '',
+      section_name: se.section_id ? secMap.get(Number(se.section_id)) ?? null : null,
+      roll_number: Number(se.roll_number),
+      status: se.status,
+    }));
 
     res.json({ profile, enrollments });
   } catch (err) {
-    console.error('Student profile error:', err);
-    res.status(500).json({ error: 'Failed to load student profile.' });
+    handleRouteError(res, err, 'Failed to load student profile.');
   }
 });
 
-studentRouter.get('/results', (req: AuthedRequest, res) => {
+studentRouter.get('/results', async (req: AuthedRequest, res) => {
   const studentId = req.auth!.studentId;
   if (!studentId) {
     res.status(404).json({ error: 'Student profile not found.' });
     return;
   }
   try {
-    const db = getDb();
-    // Strictly own PUBLISHED results only!
-    const results = db
-      .prepare(
-        `SELECT
-          r.id, r.examination_id, r.academic_session_id, r.class_id,
-          r.snapshot_roll_number AS roll_number,
-          r.total_max_marks, r.total_obtained_marks, r.overall_percentage,
-          r.final_grade, r.pass_fail_status, r.subject_count, r.merit_rank,
-          r.published_at,
-          e.name AS examination_name, e.exam_type,
-          acs.name AS session_name,
-          c.name AS class_name, sec.name AS section_name,
-          (SELECT COUNT(*) FROM results r2
-           WHERE r2.academic_session_id = r.academic_session_id
-             AND r2.examination_id = r.examination_id
-             AND r2.class_id = r.class_id
-             AND r2.status = 'PUBLISHED') AS class_total_ranked
-         FROM results r
-         JOIN examinations e ON e.id = r.examination_id
-         JOIN academic_sessions acs ON acs.id = r.academic_session_id
-         JOIN classes c ON c.id = r.class_id
-         LEFT JOIN sections sec ON sec.id = r.section_id
-         WHERE r.student_id = ? AND r.status = 'PUBLISHED'
-         ORDER BY acs.name DESC, r.published_at DESC, r.id DESC`
-      )
-      .all(studentId);
+    const sb = getSupabase();
+    const [{ data: rawResults }, exams, sessions, classes, sections] = await Promise.all([
+      sb
+        .from('results')
+        .select('*')
+        .eq('student_id', studentId)
+        .eq('status', 'PUBLISHED')
+        .order('published_at', { ascending: false })
+        .order('id', { ascending: false }),
+      fetchAllRows<{ id: number; name: string; exam_type: string }>((from, to) =>
+        sb.from('examinations').select('id, name, exam_type').range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string }>((from, to) =>
+        sb.from('academic_sessions').select('id, name').range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string }>((from, to) =>
+        sb.from('classes').select('id, name').range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string }>((from, to) =>
+        sb.from('sections').select('id, name').range(from, to)
+      ),
+    ]);
+
+    const examMap = new Map(exams.map((e) => [Number(e.id), e]));
+    const sessMap = new Map(sessions.map((s) => [Number(s.id), s.name]));
+    const classMap = new Map(classes.map((c) => [Number(c.id), c.name]));
+    const secMap = new Map(sections.map((s) => [Number(s.id), s.name]));
+
+    const results = await Promise.all(
+      (rawResults ?? []).map(async (r) => {
+        const exam = examMap.get(Number(r.examination_id));
+        const { count: classTotal } = await sb
+          .from('results')
+          .select('*', { count: 'exact', head: true })
+          .eq('academic_session_id', Number(r.academic_session_id))
+          .eq('examination_id', Number(r.examination_id))
+          .eq('class_id', Number(r.class_id))
+          .eq('status', 'PUBLISHED');
+
+        return {
+          id: Number(r.id),
+          examination_id: Number(r.examination_id),
+          academic_session_id: Number(r.academic_session_id),
+          class_id: Number(r.class_id),
+          roll_number: Number(r.snapshot_roll_number),
+          total_max_marks: Number(r.total_max_marks),
+          total_obtained_marks: Number(r.total_obtained_marks),
+          overall_percentage: Number(r.overall_percentage),
+          final_grade: r.final_grade,
+          pass_fail_status: r.pass_fail_status,
+          subject_count: Number(r.subject_count),
+          merit_rank: r.merit_rank ? Number(r.merit_rank) : null,
+          published_at: r.published_at,
+          examination_name: exam?.name || '',
+          exam_type: exam?.exam_type || '',
+          session_name: sessMap.get(Number(r.academic_session_id)) || '',
+          class_name: classMap.get(Number(r.class_id)) || '',
+          section_name: r.section_id ? secMap.get(Number(r.section_id)) ?? null : null,
+          class_total_ranked: classTotal ?? 0,
+        };
+      })
+    );
+
+    results.sort(
+      (a, b) =>
+        b.session_name.localeCompare(a.session_name) ||
+        String(b.published_at || '').localeCompare(String(a.published_at || '')) ||
+        b.id - a.id
+    );
 
     res.json({ results });
   } catch (err) {
-    console.error('Student results error:', err);
-    res.status(500).json({ error: 'Failed to load published results.' });
+    handleRouteError(res, err, 'Failed to load published results.');
   }
 });
 
-studentRouter.get('/report-card', (req: AuthedRequest, res) => {
+studentRouter.get('/report-card', async (req: AuthedRequest, res) => {
   const studentId = req.auth!.studentId;
   const examinationId = Number(req.query.examinationId);
   const academicSessionId = Number(req.query.academicSessionId);
@@ -794,8 +1154,7 @@ studentRouter.get('/report-card', (req: AuthedRequest, res) => {
   }
 
   try {
-    // Student ID is ALWAYS derived from req.auth.studentId and requires PUBLISHED status
-    const card = buildReportCardPayload({
+    const card = await buildReportCardPayload({
       studentId,
       examinationId,
       academicSessionId,
@@ -809,7 +1168,6 @@ studentRouter.get('/report-card', (req: AuthedRequest, res) => {
 
     res.json({ reportCard: card });
   } catch (err) {
-    console.error('Student report card error:', err);
-    res.status(500).json({ error: 'Failed to load report card.' });
+    handleRouteError(res, err, 'Failed to load report card.');
   }
 });

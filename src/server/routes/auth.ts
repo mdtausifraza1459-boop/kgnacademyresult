@@ -1,12 +1,18 @@
 import { Router } from 'express';
-import fs from 'node:fs';
-import { getDb, logActivity, runTransaction } from '../db.ts';
+import {
+  getSupabase,
+  isSupabaseConfigured,
+  logActivity,
+  SupabaseQueryError,
+} from '../supabase.ts';
+import { ensureSupabaseSeeded } from '../seed-supabase.ts';
 import {
   checkLoginRateLimit,
   clearLoginFailures,
   createSession,
   getAllowedAdminEmails,
   getClientIp,
+  handleRouteError,
   hashPassword,
   isAllowedAdminEmail,
   normalizeEmail,
@@ -20,7 +26,7 @@ import {
   verifyPassword,
 } from '../security.ts';
 import type { AuthedRequest, RoleCode } from '../security.ts';
-import { resolveSafeMediaPath } from '../media.ts';
+import { getMediaAsset } from '../media.ts';
 
 export const authRouter = Router();
 
@@ -35,53 +41,89 @@ function getEnvAdminConfig(): { configured: boolean; email: string; password: st
   };
 }
 
-function getAuthorizedSuperAdminCount(): number {
-  const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT u.email, u.password_hash
-       FROM users u
-       JOIN roles r ON r.id = u.role_id
-       WHERE r.code = 'SUPER_ADMIN' AND u.is_active = 1`
-    )
-    .all() as Array<{ email: string | null; password_hash: string }>;
+async function getAuthorizedSuperAdmins(): Promise<
+  Array<{ id: number; email: string | null; username: string; full_name: string; password_hash: string; is_active: number; last_login_at: string | null }>
+> {
+  const sb = getSupabase();
+  const { data: roleRow, error: rErr } = await sb
+    .from('roles')
+    .select('id')
+    .eq('code', 'SUPER_ADMIN')
+    .maybeSingle();
+  if (rErr) throw new SupabaseQueryError(rErr.message, rErr.code);
+  if (!roleRow) return [];
 
+  const { data: rows, error: uErr } = await sb
+    .from('users')
+    .select('id, email, username, full_name, password_hash, is_active, last_login_at')
+    .eq('role_id', Number(roleRow.id));
+  if (uErr) throw new SupabaseQueryError(uErr.message, uErr.code);
+  return (rows ?? []) as Array<{
+    id: number;
+    email: string | null;
+    username: string;
+    full_name: string;
+    password_hash: string;
+    is_active: number;
+    last_login_at: string | null;
+  }>;
+}
+
+async function getAuthorizedSuperAdminCount(): Promise<number> {
+  const rows = await getAuthorizedSuperAdmins();
   return rows.filter(
-    (row) => isAllowedAdminEmail(row.email) && row.password_hash.startsWith('scrypt:')
+    (row) =>
+      Number(row.is_active) === 1 &&
+      isAllowedAdminEmail(row.email) &&
+      String(row.password_hash || '').startsWith('scrypt:')
   ).length;
 }
 
-// Public branding (non-sensitive school title, logo availability, and aggregate institutional counts only)
-authRouter.get('/public/brand', (_req, res) => {
-  try {
-    const db = getDb();
-    const rows = db
-      .prepare(
-        `SELECT key, value FROM school_settings
-         WHERE key IN ('school_name', 'school_subtitle', 'school_address', 'school_logo_filename')`
-      )
-      .all() as Array<{ key: string; value: string }>;
-    const map: Record<string, string> = {};
-    for (const r of rows) map[r.key] = r.value;
+// Public branding (non-sensitive school title, logo availability, and aggregate counts only)
+authRouter.get('/public/brand', async (_req, res) => {
+  if (!isSupabaseConfigured()) {
+    res.json({
+      schoolName: 'BERMA',
+      schoolSubtitle: 'KGN Academy · Education: Faith & Excellence',
+      schoolAddress: 'Raza Nagar, Berma, Babhandih, Palamu, Jharkhand, 822110',
+      hasCustomLogo: false,
+      currentSessionName: '2026-2027',
+      studentCount: 212,
+      teacherCount: 6,
+      classCount: 13,
+      supabaseConfigured: false,
+    });
+    return;
+  }
 
-    const currentSession = db
-      .prepare(`SELECT name FROM academic_sessions WHERE is_current = 1 LIMIT 1`)
-      .get() as { name: string } | undefined;
-    const studentCount = (
-      db.prepare(`SELECT COUNT(*) AS cnt FROM students WHERE status = 'ACTIVE'`).get() as {
-        cnt: number;
-      }
-    ).cnt;
-    const teacherCount = (
-      db.prepare(`SELECT COUNT(*) AS cnt FROM teachers WHERE status = 'ACTIVE'`).get() as {
-        cnt: number;
-      }
-    ).cnt;
-    const classCount = (
-      db.prepare(`SELECT COUNT(*) AS cnt FROM classes WHERE is_active = 1`).get() as {
-        cnt: number;
-      }
-    ).cnt;
+  try {
+    await ensureSupabaseSeeded();
+    const sb = getSupabase();
+
+    const [
+      { data: rows },
+      { data: curSess },
+      { count: studentCount },
+      { count: teacherCount },
+      { count: classCount },
+    ] = await Promise.all([
+      sb
+        .from('school_settings')
+        .select('key, value')
+        .in('key', ['school_name', 'school_subtitle', 'school_address', 'school_logo_filename']),
+      sb
+        .from('academic_sessions')
+        .select('name')
+        .eq('is_current', 1)
+        .limit(1)
+        .maybeSingle(),
+      sb.from('students').select('*', { count: 'exact', head: true }).eq('status', 'ACTIVE'),
+      sb.from('teachers').select('*', { count: 'exact', head: true }).eq('status', 'ACTIVE'),
+      sb.from('classes').select('*', { count: 'exact', head: true }).eq('is_active', 1),
+    ]);
+
+    const map: Record<string, string> = {};
+    for (const r of rows ?? []) map[String(r.key)] = String(r.value);
 
     res.json({
       schoolName: map.school_name || 'BERMA',
@@ -89,68 +131,81 @@ authRouter.get('/public/brand', (_req, res) => {
       schoolAddress:
         map.school_address || 'Raza Nagar, Berma, Babhandih, Palamu, Jharkhand, 822110',
       hasCustomLogo: Boolean(map.school_logo_filename),
-      currentSessionName: currentSession?.name || '2026-2027',
-      studentCount,
-      teacherCount,
-      classCount,
+      currentSessionName: (curSess?.name as string) || '2026-2027',
+      studentCount: studentCount ?? 0,
+      teacherCount: teacherCount ?? 0,
+      classCount: classCount ?? 0,
+      supabaseConfigured: true,
     });
   } catch (err) {
-    console.error('Brand fetch error:', err);
-    res.status(500).json({ error: 'Unable to load school branding.' });
+    handleRouteError(res, err, 'Unable to load school branding.');
   }
 });
 
-// Public logo endpoint (school crest only — no private data)
-authRouter.get('/media/school-logo', (_req, res) => {
+// Public logo endpoint
+authRouter.get('/media/school-logo', async (_req, res) => {
+  if (!isSupabaseConfigured()) {
+    res.status(404).json({ error: 'No custom school logo uploaded.' });
+    return;
+  }
   try {
-    const db = getDb();
-    const fileRow = db
-      .prepare(`SELECT value FROM school_settings WHERE key = 'school_logo_filename'`)
-      .get() as { value: string } | undefined;
-    const mimeRow = db
-      .prepare(`SELECT value FROM school_settings WHERE key = 'school_logo_mime'`)
-      .get() as { value: string } | undefined;
+    const sb = getSupabase();
+    const { data: fileRow } = await sb
+      .from('school_settings')
+      .select('value')
+      .eq('key', 'school_logo_filename')
+      .maybeSingle();
 
     if (!fileRow?.value) {
       res.status(404).json({ error: 'No custom school logo uploaded.' });
       return;
     }
 
-    const safePath = resolveSafeMediaPath('branding', fileRow.value);
-    if (!safePath) {
+    const asset = await getMediaAsset('branding', String(fileRow.value));
+    if (!asset) {
       res.status(404).json({ error: 'School logo file not found.' });
       return;
     }
 
-    res.setHeader('Content-Type', mimeRow?.value || 'image/png');
+    res.setHeader('Content-Type', asset.mimeType || 'image/png');
     res.setHeader('Cache-Control', 'private, max-age=300');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.send(fs.readFileSync(safePath));
+    res.send(asset.buffer);
   } catch (err) {
-    console.error('School logo read error:', err);
-    res.status(500).json({ error: 'Failed to retrieve school logo.' });
+    handleRouteError(res, err, 'Failed to retrieve school logo.');
   }
 });
 
 // Auth initialization status
-authRouter.get('/auth/status', (_req, res) => {
+authRouter.get('/auth/status', async (_req, res) => {
+  const envCfg = getEnvAdminConfig();
+  if (!isSupabaseConfigured()) {
+    res.json({
+      needsBootstrap: false,
+      envAdminConfigured: envCfg.configured,
+      hasSuperAdmin: false,
+      adminGmailOnly: true,
+      supabaseConfigured: false,
+    });
+    return;
+  }
   try {
-    const envCfg = getEnvAdminConfig();
-    const adminCount = getAuthorizedSuperAdminCount();
+    await ensureSupabaseSeeded();
+    const adminCount = await getAuthorizedSuperAdminCount();
     res.json({
       needsBootstrap: !envCfg.configured && adminCount === 0,
       envAdminConfigured: envCfg.configured,
       hasSuperAdmin: envCfg.configured || adminCount > 0,
       adminGmailOnly: true,
+      supabaseConfigured: true,
     });
   } catch (err) {
-    console.error('Auth status error:', err);
-    res.status(500).json({ error: 'Unable to check initialization status.' });
+    handleRouteError(res, err, 'Unable to check initialization status.');
   }
 });
 
-// One-time atomic first-run Super Admin setup (restricted strictly to authorized Admin Gmail accounts)
-authRouter.post('/auth/bootstrap', (req, res) => {
+// One-time atomic first-run Super Admin setup
+authRouter.post('/auth/bootstrap', async (req, res) => {
   const envCfg = getEnvAdminConfig();
   if (envCfg.configured) {
     res.status(409).json({
@@ -175,7 +230,7 @@ authRouter.post('/auth/bootstrap', (req, res) => {
     return;
   }
   if (!isAllowedAdminEmail(cleanEmail)) {
-    logActivity({
+    await logActivity({
       actorUsername: cleanEmail,
       actorRole: 'ANONYMOUS',
       action: 'BOOTSTRAP_DENIED',
@@ -202,90 +257,90 @@ authRouter.post('/auth/bootstrap', (req, res) => {
   const ua = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null;
 
   try {
-    const created = runTransaction((db) => {
-      const existingRows = db
-        .prepare(
-          `SELECT u.id, u.email, u.password_hash
-           FROM users u
-           JOIN roles r ON r.id = u.role_id
-           WHERE r.code = 'SUPER_ADMIN' AND u.is_active = 1`
-        )
-        .all() as Array<{ id: number; email: string | null; password_hash: string }>;
+    await ensureSupabaseSeeded();
+    const sb = getSupabase();
 
-      const hasAuthorized = existingRows.some(
-        (row) => isAllowedAdminEmail(row.email) && row.password_hash.startsWith('scrypt:')
-      );
-      if (hasAuthorized) {
-        return null;
-      }
+    const existingAdmins = await getAuthorizedSuperAdmins();
+    const hasAuthorized = existingAdmins.some(
+      (row) =>
+        Number(row.is_active) === 1 &&
+        isAllowedAdminEmail(row.email) &&
+        String(row.password_hash || '').startsWith('scrypt:')
+    );
 
-      const roleRow = db
-        .prepare(`SELECT id FROM roles WHERE code = 'SUPER_ADMIN'`)
-        .get() as { id: number };
-
-      // Deactivate any legacy non-allowlisted SUPER_ADMIN rows and revoke their sessions
-      for (const legacy of existingRows) {
-        if (!isAllowedAdminEmail(legacy.email)) {
-          db.prepare(`UPDATE users SET is_active = 0, updated_at = ? WHERE id = ?`).run(
-            new Date().toISOString(),
-            legacy.id
-          );
-          db.prepare(`DELETE FROM sessions WHERE user_id = ?`).run(legacy.id);
-        }
-      }
-
-      const passwordHash = hashPassword(cleanPass);
-      const existingTarget = db
-        .prepare(
-          `SELECT id FROM users WHERE LOWER(username) = ? OR LOWER(email) = ? LIMIT 1`
-        )
-        .get(cleanEmail, cleanEmail) as { id: number } | undefined;
-
-      let userId: number;
-      if (existingTarget) {
-        db.prepare(
-          `UPDATE users
-           SET username = ?, email = ?, full_name = ?, password_hash = ?, role_id = ?, is_active = 1, must_change_password = 0, updated_at = ?
-           WHERE id = ?`
-        ).run(
-          cleanEmail,
-          cleanEmail,
-          cleanName,
-          passwordHash,
-          roleRow.id,
-          new Date().toISOString(),
-          existingTarget.id
-        );
-        userId = existingTarget.id;
-      } else {
-        const info = db
-          .prepare(
-            `INSERT INTO users (username, email, full_name, password_hash, role_id, is_active, must_change_password)
-             VALUES (?, ?, ?, ?, ?, 1, 0)`
-          )
-          .run(cleanEmail, cleanEmail, cleanName, passwordHash, roleRow.id);
-        userId = Number(info.lastInsertRowid);
-      }
-
-      return { userId, username: cleanEmail, fullName: cleanName, email: cleanEmail };
-    });
-
-    if (!created) {
+    if (hasAuthorized) {
       res.status(409).json({
         error: 'Super Admin account has already been initialized. Please sign in with your authorized Gmail.',
       });
       return;
     }
 
-    const session = createSession(created.userId, ip, ua);
-    logActivity({
-      actorUserId: created.userId,
-      actorUsername: created.email,
+    const { data: roleRow } = await sb
+      .from('roles')
+      .select('id')
+      .eq('code', 'SUPER_ADMIN')
+      .single();
+
+    const nowIso = new Date().toISOString();
+    for (const legacy of existingAdmins) {
+      if (Number(legacy.is_active) === 1 && !isAllowedAdminEmail(legacy.email)) {
+        await sb.from('users').update({ is_active: 0, updated_at: nowIso }).eq('id', legacy.id);
+        await sb.from('sessions').delete().eq('user_id', legacy.id);
+      }
+    }
+
+    const passwordHash = hashPassword(cleanPass);
+    const { data: existingTarget } = await sb
+      .from('users')
+      .select('id')
+      .or(`username.ilike.${cleanEmail},email.ilike.${cleanEmail}`)
+      .limit(1)
+      .maybeSingle();
+
+    let userId: number;
+    if (existingTarget) {
+      userId = Number(existingTarget.id);
+      const { error: updErr } = await sb
+        .from('users')
+        .update({
+          username: cleanEmail,
+          email: cleanEmail,
+          full_name: cleanName,
+          password_hash: passwordHash,
+          role_id: Number(roleRow!.id),
+          is_active: 1,
+          must_change_password: 0,
+          updated_at: nowIso,
+        })
+        .eq('id', userId);
+      if (updErr) throw new SupabaseQueryError(updErr.message, updErr.code);
+    } else {
+      const { data: insertedUser, error: insErr } = await sb
+        .from('users')
+        .insert({
+          username: cleanEmail,
+          email: cleanEmail,
+          full_name: cleanName,
+          password_hash: passwordHash,
+          role_id: Number(roleRow!.id),
+          is_active: 1,
+          must_change_password: 0,
+        })
+        .select('id')
+        .single();
+      if (insErr || !insertedUser) throw new SupabaseQueryError(insErr?.message || 'Insert failed', insErr?.code);
+      userId = Number(insertedUser.id);
+    }
+
+    const session = await createSession(userId, ip, ua);
+    await logActivity({
+      actorUserId: userId,
+      actorUsername: cleanEmail,
       actorRole: 'SUPER_ADMIN',
       action: 'BOOTSTRAP_ADMIN',
       entityType: 'user',
-      entityId: created.userId,
-      summary: `Authorized Super Admin Gmail (${created.email}) activated.`,
+      entityId: userId,
+      summary: `Authorized Super Admin Gmail (${cleanEmail}) activated.`,
       ipAddress: ip,
     });
 
@@ -293,10 +348,10 @@ authRouter.post('/auth/bootstrap', (req, res) => {
       token: session.token,
       expiresAt: session.expiresAt,
       user: {
-        userId: created.userId,
-        username: created.username,
-        fullName: created.fullName,
-        email: created.email,
+        userId,
+        username: cleanEmail,
+        fullName: cleanName,
+        email: cleanEmail,
         role: 'SUPER_ADMIN' as RoleCode,
         mustChangePassword: false,
         teacherId: null,
@@ -304,13 +359,12 @@ authRouter.post('/auth/bootstrap', (req, res) => {
       },
     });
   } catch (err) {
-    console.error('Bootstrap error:', err);
-    res.status(500).json({ error: 'Unable to initialize Super Admin account.' });
+    handleRouteError(res, err, 'Unable to initialize Super Admin account.');
   }
 });
 
-// Login endpoint (rate-limited, timing-safe, strict role portal isolation + Gmail-only Super Admin)
-authRouter.post('/auth/login', (req, res) => {
+// Login endpoint
+authRouter.post('/auth/login', async (req, res) => {
   const { username, email, password, expectedRole } = req.body ?? {};
   const rawIdentifier =
     typeof email === 'string' && email.trim()
@@ -355,7 +409,8 @@ authRouter.post('/auth/login', (req, res) => {
   }
 
   try {
-    const db = getDb();
+    await ensureSupabaseSeeded();
+    const sb = getSupabase();
     const envCfg = getEnvAdminConfig();
     const normalizedInput = normalizeEmail(cleanUser);
 
@@ -363,7 +418,7 @@ authRouter.post('/auth/login', (req, res) => {
     if (targetRole === 'SUPER_ADMIN') {
       if (!isAllowedAdminEmail(normalizedInput)) {
         recordLoginFailure(ip, normalizedInput);
-        logActivity({
+        await logActivity({
           actorUsername: normalizedInput,
           actorRole: 'ANONYMOUS',
           action: 'LOGIN_DENIED_ADMIN_EMAIL',
@@ -378,11 +433,10 @@ authRouter.post('/auth/login', (req, res) => {
         return;
       }
 
-      // Environment-configured Admin Gmail override (only valid for allowlisted Gmail)
       if (envCfg.configured && normalizedInput === envCfg.email) {
         if (!safeStringEqual(cleanPass, envCfg.password)) {
           recordLoginFailure(ip, normalizedInput);
-          logActivity({
+          await logActivity({
             actorUsername: normalizedInput,
             actorRole: 'ANONYMOUS',
             action: 'LOGIN_FAILED',
@@ -394,52 +448,59 @@ authRouter.post('/auth/login', (req, res) => {
           return;
         }
 
-        const roleRow = db
-          .prepare(`SELECT id FROM roles WHERE code = 'SUPER_ADMIN'`)
-          .get() as { id: number };
-        let adminRow = db
-          .prepare(
-            `SELECT id, username, full_name, email FROM users WHERE LOWER(email) = ? OR LOWER(username) = ? LIMIT 1`
-          )
-          .get(envCfg.email, envCfg.email) as
-          | { id: number; username: string; full_name: string; email: string | null }
-          | undefined;
+        const { data: roleRow } = await sb
+          .from('roles')
+          .select('id')
+          .eq('code', 'SUPER_ADMIN')
+          .single();
 
+        let { data: adminRow } = await sb
+          .from('users')
+          .select('id, username, full_name, email')
+          .or(`email.ilike.${envCfg.email},username.ilike.${envCfg.email}`)
+          .limit(1)
+          .maybeSingle();
+
+        const nowIso = new Date().toISOString();
         if (!adminRow) {
-          const info = db
-            .prepare(
-              `INSERT INTO users (username, email, full_name, password_hash, role_id, is_active, must_change_password)
-               VALUES (?, ?, ?, ?, ?, 1, 0)`
-            )
-            .run(
-              envCfg.email,
-              envCfg.email,
-              'KGN Academy Super Admin',
-              hashPassword(envCfg.password),
-              roleRow.id
-            );
-          adminRow = {
-            id: Number(info.lastInsertRowid),
-            username: envCfg.email,
-            full_name: 'KGN Academy Super Admin',
-            email: envCfg.email,
-          };
+          const { data: ins, error: insErr } = await sb
+            .from('users')
+            .insert({
+              username: envCfg.email,
+              email: envCfg.email,
+              full_name: 'KGN Academy Super Admin',
+              password_hash: hashPassword(envCfg.password),
+              role_id: Number(roleRow!.id),
+              is_active: 1,
+              must_change_password: 0,
+            })
+            .select('id, username, full_name, email')
+            .single();
+          if (insErr || !ins) throw new SupabaseQueryError(insErr?.message || 'Insert failed', insErr?.code);
+          adminRow = ins;
         } else {
-          db.prepare(
-            `UPDATE users SET email = ?, last_login_at = ?, is_active = 1, updated_at = ? WHERE id = ?`
-          ).run(envCfg.email, new Date().toISOString(), new Date().toISOString(), adminRow.id);
+          await sb
+            .from('users')
+            .update({
+              email: envCfg.email,
+              last_login_at: nowIso,
+              is_active: 1,
+              updated_at: nowIso,
+            })
+            .eq('id', Number(adminRow.id));
           adminRow.email = envCfg.email;
         }
 
         clearLoginFailures(ip, normalizedInput);
-        const session = createSession(adminRow.id, ip, ua);
-        logActivity({
-          actorUserId: adminRow.id,
+        const adminId = Number(adminRow.id);
+        const session = await createSession(adminId, ip, ua);
+        await logActivity({
+          actorUserId: adminId,
           actorUsername: envCfg.email,
           actorRole: 'SUPER_ADMIN',
           action: 'LOGIN_SUCCESS',
           entityType: 'auth',
-          entityId: adminRow.id,
+          entityId: adminId,
           summary: `Super Admin ${envCfg.email} signed in.`,
           ipAddress: ip,
         });
@@ -448,7 +509,7 @@ authRouter.post('/auth/login', (req, res) => {
           token: session.token,
           expiresAt: session.expiresAt,
           user: {
-            userId: adminRow.id,
+            userId: adminId,
             username: adminRow.email || adminRow.username,
             fullName: adminRow.full_name,
             email: envCfg.email,
@@ -461,43 +522,27 @@ authRouter.post('/auth/login', (req, res) => {
         return;
       }
 
-      const adminUser = db
-        .prepare(
-          `SELECT
-            u.id,
-            u.username,
-            u.full_name,
-            u.email,
-            u.password_hash,
-            u.is_active,
-            u.must_change_password,
-            r.code AS role_code
-           FROM users u
-           JOIN roles r ON r.id = u.role_id
-           WHERE r.code = 'SUPER_ADMIN'
-             AND (LOWER(u.email) = ? OR LOWER(u.username) = ?)
-           LIMIT 1`
-        )
-        .get(normalizedInput, normalizedInput) as
-        | {
-            id: number;
-            username: string;
-            full_name: string;
-            email: string | null;
-            password_hash: string;
-            is_active: number;
-            must_change_password: number;
-            role_code: RoleCode;
-          }
-        | undefined;
+      const { data: roleRow } = await sb
+        .from('roles')
+        .select('id')
+        .eq('code', 'SUPER_ADMIN')
+        .single();
+
+      const { data: adminUser } = await sb
+        .from('users')
+        .select('id, username, full_name, email, password_hash, is_active, must_change_password')
+        .eq('role_id', Number(roleRow!.id))
+        .or(`email.ilike.${normalizedInput},username.ilike.${normalizedInput}`)
+        .limit(1)
+        .maybeSingle();
 
       if (
         !adminUser ||
-        !isAllowedAdminEmail(adminUser.email) ||
-        !verifyPassword(cleanPass, adminUser.password_hash)
+        !isAllowedAdminEmail(adminUser.email as string | null) ||
+        !verifyPassword(cleanPass, String(adminUser.password_hash || ''))
       ) {
         recordLoginFailure(ip, normalizedInput);
-        logActivity({
+        await logActivity({
           actorUsername: normalizedInput,
           actorRole: 'ANONYMOUS',
           action: 'LOGIN_FAILED',
@@ -520,20 +565,20 @@ authRouter.post('/auth/login', (req, res) => {
 
       clearLoginFailures(ip, normalizedInput);
       const nowIso = new Date().toISOString();
-      db.prepare(`UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?`).run(
-        nowIso,
-        nowIso,
-        adminUser.id
-      );
+      const adminId = Number(adminUser.id);
+      await sb
+        .from('users')
+        .update({ last_login_at: nowIso, updated_at: nowIso })
+        .eq('id', adminId);
 
-      const session = createSession(adminUser.id, ip, ua);
-      logActivity({
-        actorUserId: adminUser.id,
-        actorUsername: adminUser.email || adminUser.username,
+      const session = await createSession(adminId, ip, ua);
+      await logActivity({
+        actorUserId: adminId,
+        actorUsername: String(adminUser.email || adminUser.username),
         actorRole: 'SUPER_ADMIN',
         action: 'LOGIN_SUCCESS',
         entityType: 'auth',
-        entityId: adminUser.id,
+        entityId: adminId,
         summary: `${adminUser.full_name} (${adminUser.email}) signed in as Super Admin.`,
         ipAddress: ip,
       });
@@ -542,7 +587,7 @@ authRouter.post('/auth/login', (req, res) => {
         token: session.token,
         expiresAt: session.expiresAt,
         user: {
-          userId: adminUser.id,
+          userId: adminId,
           username: adminUser.email || adminUser.username,
           fullName: adminUser.full_name,
           email: adminUser.email,
@@ -556,65 +601,34 @@ authRouter.post('/auth/login', (req, res) => {
     }
 
     // SEPARATE TEACHER & STUDENT PORTALS
-    const row = db
-      .prepare(
-        `SELECT
-          u.id,
-          u.username,
-          u.full_name,
-          u.email,
-          u.password_hash,
-          u.is_active,
-          u.must_change_password,
-          r.code AS role_code,
-          t.id AS teacher_id,
-          t.status AS teacher_status,
-          st.id AS student_id,
-          st.status AS student_status
-         FROM users u
-         JOIN roles r ON r.id = u.role_id
-         LEFT JOIN teachers t ON t.user_id = u.id
-         LEFT JOIN students st ON st.user_id = u.id
-         WHERE u.username = ? OR (r.code = 'SUPER_ADMIN' AND LOWER(u.email) = ?)`
-      )
-      .get(cleanUser, normalizedInput) as
-      | {
-          id: number;
-          username: string;
-          full_name: string;
-          email: string | null;
-          password_hash: string;
-          is_active: number;
-          must_change_password: number;
-          role_code: RoleCode;
-          teacher_id: number | null;
-          teacher_status: string | null;
-          student_id: number | null;
-          student_status: string | null;
-        }
-      | undefined;
+    const { data: row } = await sb
+      .from('users')
+      .select('id, username, full_name, email, password_hash, is_active, must_change_password, role_id')
+      .ilike('username', cleanUser)
+      .limit(1)
+      .maybeSingle();
 
-    // Never allow Super Admin accounts via non-Admin portal or non-allowlisted plain usernames
-    if (row?.role_code === 'SUPER_ADMIN') {
-      recordLoginFailure(ip, cleanUser);
-      if (targetRole) {
-        res.status(401).json({
-          error: 'Admin accounts must sign in through the separate Admin Gmail portal.',
-        });
-        return;
-      }
-      if (!isAllowedAdminEmail(normalizedInput) || !isAllowedAdminEmail(row.email)) {
-        res.status(403).json({
-          error:
-            'Access denied. Only authorized KGN Academy Admin Gmail accounts can open the Admin portal.',
-        });
-        return;
-      }
+    let roleCode: RoleCode | null = null;
+    if (row) {
+      const { data: roleObj } = await sb
+        .from('roles')
+        .select('code')
+        .eq('id', Number(row.role_id))
+        .maybeSingle();
+      roleCode = (roleObj?.code as RoleCode) || null;
     }
 
-    if (!row || !verifyPassword(cleanPass, row.password_hash)) {
+    if (roleCode === 'SUPER_ADMIN') {
       recordLoginFailure(ip, cleanUser);
-      logActivity({
+      res.status(401).json({
+        error: 'Admin accounts must sign in through the separate Admin Gmail portal.',
+      });
+      return;
+    }
+
+    if (!row || !roleCode || !verifyPassword(cleanPass, String(row.password_hash || ''))) {
+      recordLoginFailure(ip, cleanUser);
+      await logActivity({
         actorUsername: cleanUser,
         actorRole: 'ANONYMOUS',
         action: 'LOGIN_FAILED',
@@ -626,11 +640,11 @@ authRouter.post('/auth/login', (req, res) => {
       return;
     }
 
-    if (targetRole && row.role_code !== targetRole) {
+    if (targetRole && roleCode !== targetRole) {
       recordLoginFailure(ip, cleanUser);
       res.status(401).json({
         error:
-          row.role_code === 'TEACHER'
+          roleCode === 'TEACHER'
             ? 'Please use the separate Teacher Login portal.'
             : 'Please use the separate Student Login portal.',
       });
@@ -638,36 +652,57 @@ authRouter.post('/auth/login', (req, res) => {
     }
 
     if (!row.is_active) {
-      res.status(403).json({ error: 'This account has been deactivated. Contact KGN Academy administration.' });
+      res.status(403).json({
+        error: 'This account has been deactivated. Contact KGN Academy administration.',
+      });
       return;
     }
 
-    if (row.role_code === 'TEACHER' && row.teacher_status && row.teacher_status !== 'ACTIVE') {
-      res.status(403).json({ error: 'This teacher account is no longer active.' });
-      return;
-    }
+    const userId = Number(row.id);
+    let teacherId: number | null = null;
+    let studentId: number | null = null;
 
-    if (row.role_code === 'STUDENT' && row.student_status === 'INACTIVE') {
-      res.status(403).json({ error: 'This student account is currently deactivated.' });
-      return;
+    if (roleCode === 'TEACHER') {
+      const { data: tRow } = await sb
+        .from('teachers')
+        .select('id, status')
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (tRow) {
+        teacherId = Number(tRow.id);
+        if (tRow.status && tRow.status !== 'ACTIVE') {
+          res.status(403).json({ error: 'This teacher account is no longer active.' });
+          return;
+        }
+      }
+    } else if (roleCode === 'STUDENT') {
+      const { data: stRow } = await sb
+        .from('students')
+        .select('id, status')
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (stRow) {
+        studentId = Number(stRow.id);
+        if (stRow.status === 'INACTIVE') {
+          res.status(403).json({ error: 'This student account is currently deactivated.' });
+          return;
+        }
+      }
     }
 
     clearLoginFailures(ip, cleanUser);
-    db.prepare(`UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?`).run(
-      new Date().toISOString(),
-      new Date().toISOString(),
-      row.id
-    );
+    const nowIso = new Date().toISOString();
+    await sb.from('users').update({ last_login_at: nowIso, updated_at: nowIso }).eq('id', userId);
 
-    const session = createSession(row.id, ip, ua);
-    logActivity({
-      actorUserId: row.id,
-      actorUsername: row.username,
-      actorRole: row.role_code,
+    const session = await createSession(userId, ip, ua);
+    await logActivity({
+      actorUserId: userId,
+      actorUsername: String(row.username),
+      actorRole: roleCode,
       action: 'LOGIN_SUCCESS',
       entityType: 'auth',
-      entityId: row.id,
-      summary: `${row.full_name} (${row.role_code}) signed in.`,
+      entityId: userId,
+      summary: `${row.full_name} (${roleCode}) signed in.`,
       ipAddress: ip,
     });
 
@@ -675,27 +710,26 @@ authRouter.post('/auth/login', (req, res) => {
       token: session.token,
       expiresAt: session.expiresAt,
       user: {
-        userId: row.id,
+        userId,
         username: row.username,
         fullName: row.full_name,
         email: row.email,
-        role: row.role_code,
+        role: roleCode,
         mustChangePassword: Boolean(row.must_change_password),
-        teacherId: row.teacher_id ?? null,
-        studentId: row.student_id ?? null,
+        teacherId,
+        studentId,
       },
     });
   } catch (err) {
-    console.error('Login error:', err);
-    res.status(500).json({ error: 'Sign-in failed. Please try again.' });
+    handleRouteError(res, err, 'Sign-in failed. Please try again.');
   }
 });
 
-authRouter.post('/auth/logout', requireAuth, (req: AuthedRequest, res) => {
+authRouter.post('/auth/logout', requireAuth, async (req: AuthedRequest, res) => {
   try {
     if (req.auth) {
-      revokeSessionByHash(req.auth.sessionTokenHash);
-      logActivity({
+      await revokeSessionByHash(req.auth.sessionTokenHash);
+      await logActivity({
         actorUserId: req.auth.userId,
         actorUsername: req.auth.username,
         actorRole: req.auth.role,
@@ -708,8 +742,7 @@ authRouter.post('/auth/logout', requireAuth, (req: AuthedRequest, res) => {
     }
     res.json({ ok: true });
   } catch (err) {
-    console.error('Logout error:', err);
-    res.status(500).json({ error: 'Logout failed.' });
+    handleRouteError(res, err, 'Logout failed.');
   }
 });
 
@@ -729,7 +762,7 @@ authRouter.get('/auth/me', requireAuth, (req: AuthedRequest, res) => {
   });
 });
 
-authRouter.post('/auth/change-password', requireAuth, (req: AuthedRequest, res) => {
+authRouter.post('/auth/change-password', requireAuth, async (req: AuthedRequest, res) => {
   const auth = req.auth!;
   const { currentPassword, newPassword } = req.body ?? {};
   const cur = typeof currentPassword === 'string' ? currentPassword : '';
@@ -742,7 +775,8 @@ authRouter.post('/auth/change-password', requireAuth, (req: AuthedRequest, res) 
     normalizeEmail(auth.email || auth.username) === envCfg.email
   ) {
     res.status(400).json({
-      error: 'This Super Admin password is set via environment variables (ADMIN_PASSWORD). Update it in your server secrets.',
+      error:
+        'This Super Admin password is set via environment variables (ADMIN_PASSWORD). Update it in your server secrets.',
     });
     return;
   }
@@ -764,25 +798,31 @@ authRouter.post('/auth/change-password', requireAuth, (req: AuthedRequest, res) 
   }
 
   try {
-    const db = getDb();
-    const userRow = db
-      .prepare(`SELECT password_hash FROM users WHERE id = ?`)
-      .get(auth.userId) as { password_hash: string } | undefined;
+    const sb = getSupabase();
+    const { data: userRow } = await sb
+      .from('users')
+      .select('password_hash')
+      .eq('id', auth.userId)
+      .maybeSingle();
 
-    if (!userRow || !verifyPassword(cur, userRow.password_hash)) {
+    if (!userRow || !verifyPassword(cur, String(userRow.password_hash || ''))) {
       res.status(401).json({ error: 'Current password is incorrect.' });
       return;
     }
 
     const newHash = hashPassword(next);
-    db.prepare(
-      `UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?`
-    ).run(newHash, new Date().toISOString(), auth.userId);
+    await sb
+      .from('users')
+      .update({
+        password_hash: newHash,
+        must_change_password: 0,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', auth.userId);
 
-    // Revoke all other active sessions for this user
-    revokeUserSessions(auth.userId, auth.sessionTokenHash);
+    await revokeUserSessions(auth.userId, auth.sessionTokenHash);
 
-    logActivity({
+    await logActivity({
       actorUserId: auth.userId,
       actorUsername: auth.email || auth.username,
       actorRole: auth.role,
@@ -795,39 +835,21 @@ authRouter.post('/auth/change-password', requireAuth, (req: AuthedRequest, res) 
 
     res.json({ ok: true, message: 'Password updated successfully.' });
   } catch (err) {
-    console.error('Password change error:', err);
-    res.status(500).json({ error: 'Unable to update password.' });
+    handleRouteError(res, err, 'Unable to update password.');
   }
 });
 
-// PROTECTED: View the strict list of authorized Admin Gmail accounts & activation status
+// PROTECTED: View authorized Admin Gmail accounts & activation status
 authRouter.get(
   '/admin/admin-accounts',
   requireAuth,
   requireRole('SUPER_ADMIN'),
-  (req: AuthedRequest, res) => {
+  async (req: AuthedRequest, res) => {
     try {
-      const db = getDb();
       const allowedEmails = getAllowedAdminEmails();
       const envCfg = getEnvAdminConfig();
       const currentEmail = normalizeEmail(req.auth?.email || req.auth?.username || '');
-
-      const dbRows = db
-        .prepare(
-          `SELECT u.id, u.email, u.username, u.full_name, u.password_hash, u.is_active, u.last_login_at
-           FROM users u
-           JOIN roles r ON r.id = u.role_id
-           WHERE r.code = 'SUPER_ADMIN'`
-        )
-        .all() as Array<{
-        id: number;
-        email: string | null;
-        username: string;
-        full_name: string;
-        password_hash: string;
-        is_active: number;
-        last_login_at: string | null;
-      }>;
+      const dbRows = await getAuthorizedSuperAdmins();
 
       const byEmail = new Map<string, (typeof dbRows)[number]>();
       for (const row of dbRows) {
@@ -841,7 +863,10 @@ authRouter.get(
         const record = byEmail.get(email);
         const managedByEnv = envCfg.configured && envCfg.email === email;
         const hasPassword =
-          managedByEnv || Boolean(record && record.password_hash.startsWith('scrypt:') && record.is_active);
+          managedByEnv ||
+          Boolean(
+            record && String(record.password_hash || '').startsWith('scrypt:') && record.is_active
+          );
         return {
           email,
           fullName: record?.full_name || 'Authorized Administrator',
@@ -854,18 +879,17 @@ authRouter.get(
 
       res.json({ accounts });
     } catch (err) {
-      console.error('Admin accounts list error:', err);
-      res.status(500).json({ error: 'Unable to load authorized Admin Gmail accounts.' });
+      handleRouteError(res, err, 'Unable to load authorized Admin Gmail accounts.');
     }
   }
 );
 
-// PROTECTED: Set or reset the password for one of the authorized Admin Gmail accounts only
+// PROTECTED: Set or reset password for an authorized Admin Gmail account
 authRouter.post(
   '/admin/admin-accounts/set-password',
   requireAuth,
   requireRole('SUPER_ADMIN'),
-  (req: AuthedRequest, res) => {
+  async (req: AuthedRequest, res) => {
     const auth = req.auth!;
     const { email, fullName, newPassword } = req.body ?? {};
     const cleanEmail = typeof email === 'string' ? normalizeEmail(email) : '';
@@ -899,62 +923,74 @@ authRouter.post(
     }
 
     try {
-      const targetUserId = runTransaction((db) => {
-        const roleRow = db
-          .prepare(`SELECT id FROM roles WHERE code = 'SUPER_ADMIN'`)
-          .get() as { id: number };
-        const existing = db
-          .prepare(
-            `SELECT u.id, u.full_name, r.code AS role_code
-             FROM users u
-             JOIN roles r ON r.id = u.role_id
-             WHERE LOWER(u.email) = ? OR LOWER(u.username) = ?
-             LIMIT 1`
-          )
-          .get(cleanEmail, cleanEmail) as
-          | { id: number; full_name: string; role_code: RoleCode }
-          | undefined;
+      const sb = getSupabase();
+      const { data: roleRow } = await sb
+        .from('roles')
+        .select('id')
+        .eq('code', 'SUPER_ADMIN')
+        .single();
+      const { data: existing } = await sb
+        .from('users')
+        .select('id, full_name, role_id')
+        .or(`email.ilike.${cleanEmail},username.ilike.${cleanEmail}`)
+        .limit(1)
+        .maybeSingle();
 
-        const nowIso = new Date().toISOString();
-        const passwordHash = hashPassword(cleanPass);
+      const nowIso = new Date().toISOString();
+      const passwordHash = hashPassword(cleanPass);
+      let targetUserId: number;
 
-        if (existing) {
-          if (existing.role_code !== 'SUPER_ADMIN') {
-            throw new Error('EMAIL_IN_USE_OTHER_ROLE');
-          }
-          db.prepare(
-            `UPDATE users
-             SET username = ?, email = ?, full_name = ?, password_hash = ?, is_active = 1, must_change_password = 0, updated_at = ?
-             WHERE id = ?`
-          ).run(
-            cleanEmail,
-            cleanEmail,
-            cleanName || existing.full_name,
-            passwordHash,
-            nowIso,
-            existing.id
-          );
-          return existing.id;
+      if (existing) {
+        const { data: existingRole } = await sb
+          .from('roles')
+          .select('code')
+          .eq('id', Number(existing.role_id))
+          .maybeSingle();
+        if (existingRole?.code !== 'SUPER_ADMIN') {
+          res.status(409).json({
+            error: 'This email is already assigned to a non-admin account.',
+          });
+          return;
         }
-
-        const displayName = cleanName || 'KGN Academy Administrator';
-        const info = db
-          .prepare(
-            `INSERT INTO users (username, email, full_name, password_hash, role_id, is_active, must_change_password)
-             VALUES (?, ?, ?, ?, ?, 1, 0)`
-          )
-          .run(cleanEmail, cleanEmail, displayName, passwordHash, roleRow.id);
-        return Number(info.lastInsertRowid);
-      });
-
-      // Revoke active sessions for that account (keeping current admin's active token if updating self)
-      if (targetUserId === auth.userId) {
-        revokeUserSessions(targetUserId, auth.sessionTokenHash);
+        targetUserId = Number(existing.id);
+        await sb
+          .from('users')
+          .update({
+            username: cleanEmail,
+            email: cleanEmail,
+            full_name: cleanName || existing.full_name,
+            password_hash: passwordHash,
+            is_active: 1,
+            must_change_password: 0,
+            updated_at: nowIso,
+          })
+          .eq('id', targetUserId);
       } else {
-        revokeUserSessions(targetUserId);
+        const displayName = cleanName || 'KGN Academy Administrator';
+        const { data: inserted, error: insErr } = await sb
+          .from('users')
+          .insert({
+            username: cleanEmail,
+            email: cleanEmail,
+            full_name: displayName,
+            password_hash: passwordHash,
+            role_id: Number(roleRow!.id),
+            is_active: 1,
+            must_change_password: 0,
+          })
+          .select('id')
+          .single();
+        if (insErr || !inserted) throw new SupabaseQueryError(insErr?.message || 'Insert failed', insErr?.code);
+        targetUserId = Number(inserted.id);
       }
 
-      logActivity({
+      if (targetUserId === auth.userId) {
+        await revokeUserSessions(targetUserId, auth.sessionTokenHash);
+      } else {
+        await revokeUserSessions(targetUserId);
+      }
+
+      await logActivity({
         actorUserId: auth.userId,
         actorUsername: auth.email || auth.username,
         actorRole: 'SUPER_ADMIN',
@@ -969,21 +1005,14 @@ authRouter.post(
         ok: true,
         message: `Password saved for ${cleanEmail}. This Gmail can now sign in to the Admin portal.`,
       });
-    } catch (err: unknown) {
-      if (err instanceof Error && err.message === 'EMAIL_IN_USE_OTHER_ROLE') {
-        res.status(409).json({
-          error: 'This email is already assigned to a non-admin account.',
-        });
-        return;
-      }
-      console.error('Admin Gmail password setup error:', err);
-      res.status(500).json({ error: 'Unable to save password for this Admin Gmail.' });
+    } catch (err) {
+      handleRouteError(res, err, 'Unable to save password for this Admin Gmail.');
     }
   }
 );
 
-// PROTECTED Student photograph retrieval (enforces strict ownership / role check)
-authRouter.get('/media/students/:studentId', requireAuth, (req: AuthedRequest, res) => {
+// PROTECTED Student photograph retrieval
+authRouter.get('/media/students/:studentId', requireAuth, async (req: AuthedRequest, res) => {
   const auth = req.auth!;
   const studentId = Number(req.params.studentId);
   if (!Number.isInteger(studentId) || studentId <= 0) {
@@ -992,8 +1021,7 @@ authRouter.get('/media/students/:studentId', requireAuth, (req: AuthedRequest, r
   }
 
   try {
-    const db = getDb();
-
+    const sb = getSupabase();
     if (auth.role === 'STUDENT' && auth.studentId !== studentId) {
       res.status(403).json({ error: 'You are not authorized to view another student’s photograph.' });
       return;
@@ -1004,52 +1032,62 @@ authRouter.get('/media/students/:studentId', requireAuth, (req: AuthedRequest, r
         res.status(403).json({ error: 'Teacher record not linked.' });
         return;
       }
-      // Verify the teacher is assigned to a class containing this student
-      const allowed = db
-        .prepare(
-          `SELECT 1 AS ok
-           FROM teacher_assignments ta
-           JOIN student_enrollments se
-             ON se.class_id = ta.class_id
-            AND se.academic_session_id = ta.academic_session_id
-            AND (ta.section_id IS NULL OR ta.section_id = se.section_id)
-           WHERE ta.teacher_id = ? AND ta.is_active = 1 AND se.student_id = ?
-           LIMIT 1`
+      const { data: taRows } = await sb
+        .from('teacher_assignments')
+        .select('class_id, section_id, academic_session_id')
+        .eq('teacher_id', auth.teacherId)
+        .eq('is_active', 1);
+
+      const { data: enrRows } = await sb
+        .from('student_enrollments')
+        .select('class_id, section_id, academic_session_id')
+        .eq('student_id', studentId);
+
+      const allowed = (taRows ?? []).some((ta) =>
+        (enrRows ?? []).some(
+          (se) =>
+            Number(se.class_id) === Number(ta.class_id) &&
+            Number(se.academic_session_id) === Number(ta.academic_session_id) &&
+            (ta.section_id === null || Number(ta.section_id) === Number(se.section_id))
         )
-        .get(auth.teacherId, studentId);
+      );
+
       if (!allowed) {
-        res.status(403).json({ error: 'You can only view photographs of students in your assigned classes.' });
+        res.status(403).json({
+          error: 'You can only view photographs of students in your assigned classes.',
+        });
         return;
       }
     }
 
-    const photo = db
-      .prepare(`SELECT storage_filename, mime_type FROM student_photographs WHERE student_id = ?`)
-      .get(studentId) as { storage_filename: string; mime_type: string } | undefined;
+    const { data: photo } = await sb
+      .from('student_photographs')
+      .select('storage_filename, mime_type')
+      .eq('student_id', studentId)
+      .maybeSingle();
 
     if (!photo) {
       res.status(404).json({ error: 'No photograph available.' });
       return;
     }
 
-    const safePath = resolveSafeMediaPath('students', photo.storage_filename);
-    if (!safePath) {
+    const asset = await getMediaAsset('students', String(photo.storage_filename));
+    if (!asset) {
       res.status(404).json({ error: 'Photograph file not found.' });
       return;
     }
 
-    res.setHeader('Content-Type', photo.mime_type);
+    res.setHeader('Content-Type', String(photo.mime_type || asset.mimeType));
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.send(fs.readFileSync(safePath));
+    res.send(asset.buffer);
   } catch (err) {
-    console.error('Student photo fetch error:', err);
-    res.status(500).json({ error: 'Failed to retrieve photograph.' });
+    handleRouteError(res, err, 'Failed to retrieve photograph.');
   }
 });
 
 // PROTECTED Teacher photograph retrieval
-authRouter.get('/media/teachers/:teacherId', requireAuth, (req: AuthedRequest, res) => {
+authRouter.get('/media/teachers/:teacherId', requireAuth, async (req: AuthedRequest, res) => {
   const auth = req.auth!;
   const teacherId = Number(req.params.teacherId);
   if (!Number.isInteger(teacherId) || teacherId <= 0) {
@@ -1067,62 +1105,61 @@ authRouter.get('/media/teachers/:teacherId', requireAuth, (req: AuthedRequest, r
   }
 
   try {
-    const db = getDb();
-    const row = db
-      .prepare(`SELECT photo_filename, photo_mime_type FROM teachers WHERE id = ?`)
-      .get(teacherId) as { photo_filename: string | null; photo_mime_type: string | null } | undefined;
+    const sb = getSupabase();
+    const { data: row } = await sb
+      .from('teachers')
+      .select('photo_filename, photo_mime_type')
+      .eq('id', teacherId)
+      .maybeSingle();
 
     if (!row?.photo_filename) {
       res.status(404).json({ error: 'No photograph available.' });
       return;
     }
 
-    const safePath = resolveSafeMediaPath('teachers', row.photo_filename);
-    if (!safePath) {
+    const asset = await getMediaAsset('teachers', String(row.photo_filename));
+    if (!asset) {
       res.status(404).json({ error: 'Photograph file not found.' });
       return;
     }
 
-    res.setHeader('Content-Type', row.photo_mime_type || 'image/jpeg');
+    res.setHeader('Content-Type', String(row.photo_mime_type || asset.mimeType || 'image/jpeg'));
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.send(fs.readFileSync(safePath));
+    res.send(asset.buffer);
   } catch (err) {
-    console.error('Teacher photo fetch error:', err);
-    res.status(500).json({ error: 'Failed to retrieve photograph.' });
+    handleRouteError(res, err, 'Failed to retrieve photograph.');
   }
 });
 
-// PROTECTED Principal signature retrieval (authenticated users only — used on official report cards)
-authRouter.get('/media/principal-signature', requireAuth, (_req: AuthedRequest, res) => {
+// PROTECTED Principal signature retrieval
+authRouter.get('/media/principal-signature', requireAuth, async (_req: AuthedRequest, res) => {
   try {
-    const db = getDb();
-    const row = db
-      .prepare(
-        `SELECT storage_filename, mime_type
-         FROM principal_signature
-         WHERE is_active = 1
-         ORDER BY id DESC LIMIT 1`
-      )
-      .get() as { storage_filename: string; mime_type: string } | undefined;
+    const sb = getSupabase();
+    const { data: row } = await sb
+      .from('principal_signature')
+      .select('storage_filename, mime_type')
+      .eq('is_active', 1)
+      .order('id', { ascending: false })
+      .limit(1)
+      .maybeSingle();
 
     if (!row) {
       res.status(404).json({ error: 'No Principal signature uploaded.' });
       return;
     }
 
-    const safePath = resolveSafeMediaPath('signatures', row.storage_filename);
-    if (!safePath) {
+    const asset = await getMediaAsset('signatures', String(row.storage_filename));
+    if (!asset) {
       res.status(404).json({ error: 'Signature file not found.' });
       return;
     }
 
-    res.setHeader('Content-Type', row.mime_type);
+    res.setHeader('Content-Type', String(row.mime_type || asset.mimeType));
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.send(fs.readFileSync(safePath));
+    res.send(asset.buffer);
   } catch (err) {
-    console.error('Principal signature read error:', err);
-    res.status(500).json({ error: 'Failed to retrieve signature.' });
+    handleRouteError(res, err, 'Failed to retrieve signature.');
   }
 });

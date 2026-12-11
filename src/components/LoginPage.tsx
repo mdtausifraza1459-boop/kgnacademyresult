@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Eye,
   EyeOff,
@@ -100,7 +101,8 @@ interface LoginPageProps {
 }
 
 export const LoginPage: React.FC<LoginPageProps> = ({ initialRole, onBackHome }) => {
-  const { brand, needsBootstrap, envAdminConfigured, loginWithToken, notify } = useAuth();
+  const { brand, needsBootstrap, envAdminConfigured, supabaseConfigured, loginWithToken, notify } =
+    useAuth();
   const [selectedRole, setSelectedRole] = useState<RoleCode>(() =>
     getInitialPortalRole(initialRole)
   );
@@ -368,6 +370,25 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialRole, onBackHome })
                 <span>{activeTab.hint}</span>
               </div>
             </div>
+
+            {!supabaseConfigured && (
+              <div
+                role="status"
+                className="mb-4 px-3.5 py-2.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-950 text-[11px] leading-relaxed flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+                <div>
+                  <span className="font-semibold">Supabase Connection Required:</span> Add{' '}
+                  <code className="font-mono bg-amber-100 px-1 rounded">SUPABASE_URL</code> and{' '}
+                  <code className="font-mono bg-amber-100 px-1 rounded">
+                    SUPABASE_SERVICE_ROLE_KEY
+                  </code>{' '}
+                  in your environment variables and run{' '}
+                  <code className="font-mono bg-amber-100 px-1 rounded">supabase/schema.sql</code> in
+                  Supabase SQL Editor.
+                </div>
+              </div>
+            )}
 
             {showAdminBootstrap ? (
               <form onSubmit={handleBootstrap} className="space-y-3.5">

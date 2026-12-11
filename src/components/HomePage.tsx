@@ -385,8 +385,8 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
             className="font-display font-extrabold text-white leading-[1.06] tracking-tight [text-wrap:balance] drop-shadow-[0_4px_18px_rgba(0,0,0,0.6)]"
             style={{ fontSize: 'clamp(2.35rem, 4.8vw, 4.15rem)' }}
           >
-            {displaySchoolTitle}
-            <span className="block text-emerald-400 mt-1">Berma, Palamu</span>
+            {isDefaultName ? 'KGN ACADEMY' : brand.schoolName}
+            <span className="block text-emerald-400 mt-1">BERMA BABHANDIH</span>
           </h1>
           <p className="mt-3 text-xs sm:text-sm font-semibold text-white/90 tracking-[0.22em] uppercase drop-shadow">
             Raza Nagar · Babhandih · Jharkhand 822110

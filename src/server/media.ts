@@ -1,7 +1,5 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import { getDataDir } from './db.ts';
+import { getSupabase, isSupabaseConfigured } from './supabase.ts';
 
 export type MediaCategory = 'students' | 'teachers' | 'signatures' | 'branding';
 
@@ -13,25 +11,11 @@ const ALLOWED_MIME_TO_EXT: Record<string, string> = {
   'image/webp': '.webp',
 };
 
-function getCategoryDir(category: MediaCategory): string {
-  const uploadsRoot = path.resolve(getDataDir(), 'uploads');
-  const dir = path.resolve(uploadsRoot, category);
-  if (!dir.startsWith(uploadsRoot + path.sep)) {
-    throw new Error('Invalid media category path.');
-  }
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  return dir;
-}
-
 function detectImageMagicMime(buf: Buffer): string | null {
   if (buf.length < 12) return null;
-  // JPEG: FF D8 FF
   if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
     return 'image/jpeg';
   }
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
   if (
     buf[0] === 0x89 &&
     buf[1] === 0x50 &&
@@ -44,7 +28,6 @@ function detectImageMagicMime(buf: Buffer): string | null {
   ) {
     return 'image/png';
   }
-  // WebP: RIFF....WEBP
   if (
     buf[0] === 0x52 &&
     buf[1] === 0x49 &&
@@ -60,10 +43,9 @@ function detectImageMagicMime(buf: Buffer): string | null {
   return null;
 }
 
-export function saveBase64Image(
-  category: MediaCategory,
+export function validateBase64Image(
   dataUrl: string
-): { filename: string; mimeType: string; fileSize: number } {
+): { filename: string; mimeType: string; fileSize: number; base64Data: string } {
   if (typeof dataUrl !== 'string') {
     throw new Error('Image payload must be a base64 data URL.');
   }
@@ -90,41 +72,76 @@ export function saveBase64Image(
 
   const ext = ALLOWED_MIME_TO_EXT[detectedMime];
   const filename = `${crypto.randomUUID()}${ext}`;
-  const dir = getCategoryDir(category);
-  const targetPath = path.resolve(dir, filename);
-
-  if (!targetPath.startsWith(dir + path.sep)) {
-    throw new Error('Invalid destination file path.');
-  }
-
-  fs.writeFileSync(targetPath, buffer);
-  return { filename, mimeType: detectedMime, fileSize: buffer.length };
+  return { filename, mimeType: detectedMime, fileSize: buffer.length, base64Data };
 }
 
-export function resolveSafeMediaPath(category: MediaCategory, filename: string): string | null {
+export async function saveBase64Image(
+  category: MediaCategory,
+  dataUrl: string
+): Promise<{ filename: string; mimeType: string; fileSize: number }> {
+  const validated = validateBase64Image(dataUrl);
+  const sb = getSupabase();
+  const { error } = await sb.from('media_assets').insert({
+    category,
+    filename: validated.filename,
+    mime_type: validated.mimeType,
+    file_size: validated.fileSize,
+    data_base64: validated.base64Data,
+  });
+
+  if (error) {
+    throw new Error(`Failed to store image in Supabase: ${error.message}`);
+  }
+
+  return {
+    filename: validated.filename,
+    mimeType: validated.mimeType,
+    fileSize: validated.fileSize,
+  };
+}
+
+export async function getMediaAsset(
+  category: MediaCategory,
+  filename: string
+): Promise<{ buffer: Buffer; mimeType: string } | null> {
   if (!filename || typeof filename !== 'string') return null;
   if (!/^[a-f0-9-]{36}\.(jpg|png|webp)$/i.test(filename)) {
     return null;
   }
-  const dir = getCategoryDir(category);
-  const resolved = path.resolve(dir, filename);
-  if (!resolved.startsWith(dir + path.sep)) {
+  if (!isSupabaseConfigured()) return null;
+
+  const sb = getSupabase();
+  const { data, error } = await sb
+    .from('media_assets')
+    .select('mime_type, data_base64')
+    .eq('category', category)
+    .eq('filename', filename)
+    .maybeSingle();
+
+  if (error || !data?.data_base64) {
     return null;
   }
-  if (!fs.existsSync(resolved)) {
-    return null;
-  }
-  return resolved;
+
+  return {
+    buffer: Buffer.from(String(data.data_base64), 'base64'),
+    mimeType: String(data.mime_type || 'image/png'),
+  };
 }
 
-export function deleteMediaFile(category: MediaCategory, filename: string | null | undefined): void {
-  if (!filename) return;
-  const resolved = resolveSafeMediaPath(category, filename);
-  if (resolved) {
-    try {
-      fs.unlinkSync(resolved);
-    } catch (err) {
-      console.error('Failed to remove old media file:', err);
-    }
+export async function deleteMediaFile(
+  category: MediaCategory,
+  filename: string | null | undefined
+): Promise<void> {
+  if (!filename || !isSupabaseConfigured()) return;
+  if (!/^[a-f0-9-]{36}\.(jpg|png|webp)$/i.test(filename)) return;
+  try {
+    const sb = getSupabase();
+    await sb
+      .from('media_assets')
+      .delete()
+      .eq('category', category)
+      .eq('filename', filename);
+  } catch (err) {
+    console.error('Failed to remove old media asset from Supabase:', err);
   }
 }

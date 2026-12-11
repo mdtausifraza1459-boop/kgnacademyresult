@@ -2,15 +2,21 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getDb } from './src/server/db.ts';
+import { isSupabaseConfigured } from './src/server/supabase.ts';
+import { ensureSupabaseSeeded } from './src/server/seed-supabase.ts';
 import { authRouter } from './src/server/routes/auth.ts';
 import { adminPeopleRouter } from './src/server/routes/admin-people.ts';
 import { adminExamsRouter } from './src/server/routes/admin-exams.ts';
 import { studentRouter, teacherRouter } from './src/server/routes/portals.ts';
 
-async function startServer(): Promise<void> {
-  // Initialize SQLite schema safely on boot
-  getDb();
+export async function createApp(): Promise<express.Express> {
+  if (isSupabaseConfigured()) {
+    try {
+      await ensureSupabaseSeeded();
+    } catch (err) {
+      console.error('Supabase initial seed check deferred:', err);
+    }
+  }
 
   const app = express();
   app.set('trust proxy', 1);
@@ -61,29 +67,36 @@ async function startServer(): Promise<void> {
   );
 
   const isProd = process.env.NODE_ENV === 'production';
+  const isVercel = Boolean(process.env.VERCEL);
   const distDir = path.resolve(process.cwd(), 'dist');
 
-  if (!isProd) {
+  if (!isProd && !isVercel) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else if (fs.existsSync(distDir)) {
+  } else if (!isVercel && fs.existsSync(distDir)) {
     app.use(express.static(distDir));
     app.use((_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
-  const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`BERMA server listening on http://0.0.0.0:${port}`);
-  });
+  return app;
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start BERMA server:', err);
-  process.exit(1);
-});
+if (!process.env.VERCEL) {
+  createApp()
+    .then((app) => {
+      const port = Number(process.env.PORT) || 3000;
+      app.listen(port, '0.0.0.0', () => {
+        console.log(`BERMA server listening on http://0.0.0.0:${port}`);
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to start BERMA server:', err);
+      process.exit(1);
+    });
+}

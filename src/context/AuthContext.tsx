@@ -7,6 +7,7 @@ interface AuthContextValue {
   brand: BrandInfo;
   needsBootstrap: boolean;
   envAdminConfigured: boolean;
+  supabaseConfigured: boolean;
   initializing: boolean;
   toasts: ToastMessage[];
   mediaVersion: number;
@@ -26,6 +27,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<AuthUser | null>(null);
   const [needsBootstrap, setNeedsBootstrap] = useState(false);
   const [envAdminConfigured, setEnvAdminConfigured] = useState(false);
+  const [supabaseConfigured, setSupabaseConfigured] = useState(true);
   const [initializing, setInitializing] = useState(true);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [mediaVersion, setMediaVersion] = useState(1);
@@ -60,7 +62,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         studentCount?: number;
         teacherCount?: number;
         classCount?: number;
+        supabaseConfigured?: boolean;
       }>('/api/public/brand', { skipAuthRedirect: true });
+      if (typeof data.supabaseConfigured === 'boolean') {
+        setSupabaseConfigured(data.supabaseConfigured);
+      }
       setBrand((prev) => ({
         schoolName: data.schoolName || 'BERMA',
         schoolSubtitle: data.schoolSubtitle || 'KGN Academy · Education: Faith & Excellence',
@@ -82,9 +88,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const status = await apiRequest<{
       needsBootstrap: boolean;
       envAdminConfigured: boolean;
+      supabaseConfigured?: boolean;
     }>('/api/auth/status', { skipAuthRedirect: true });
     setNeedsBootstrap(Boolean(status.needsBootstrap));
     setEnvAdminConfigured(Boolean(status.envAdminConfigured));
+    if (typeof status.supabaseConfigured === 'boolean') {
+      setSupabaseConfigured(status.supabaseConfigured);
+    }
   }, []);
 
   useEffect(() => {
@@ -143,6 +153,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         brand,
         needsBootstrap,
         envAdminConfigured,
+        supabaseConfigured,
         initializing,
         toasts,
         mediaVersion,

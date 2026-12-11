@@ -1,16 +1,20 @@
 import { Router } from 'express';
 import {
   computeNextSessionInfo,
+  fetchAllRows,
   getCalendarAcademicSession,
-  getDb,
+  getCurrentSessionId,
+  getSupabase,
   logActivity,
-  runTransaction,
+  nextCode,
   seedSessionDefaults,
+  SupabaseQueryError,
   syncAutoAdvanceSession,
-} from '../db.ts';
+} from '../supabase.ts';
 import {
   csvEscape,
   getClientIp,
+  handleRouteError,
   hashPassword,
   requireAuth,
   requireRole,
@@ -23,29 +27,6 @@ import { deleteMediaFile, saveBase64Image } from '../media.ts';
 
 export const adminPeopleRouter = Router();
 adminPeopleRouter.use(requireAuth, requireRole('SUPER_ADMIN'));
-
-function nextCode(prefix: string, table: 'students' | 'teachers', column: string): string {
-  const db = getDb();
-  const row = db
-    .prepare(`SELECT MAX(id) AS maxId FROM ${table}`)
-    .get() as { maxId: number | null };
-  const n = (row.maxId ?? 0) + 1;
-  let candidate = `${prefix}-${String(n).padStart(4, '0')}`;
-  let offset = 1;
-  while (db.prepare(`SELECT 1 FROM ${table} WHERE ${column} = ?`).get(candidate)) {
-    candidate = `${prefix}-${String(n + offset).padStart(4, '0')}`;
-    offset += 1;
-  }
-  return candidate;
-}
-
-function getCurrentSessionId(): number | null {
-  const db = getDb();
-  const row = db
-    .prepare(`SELECT id FROM academic_sessions ORDER BY is_current DESC, id DESC LIMIT 1`)
-    .get() as { id: number } | undefined;
-  return row ? row.id : null;
-}
 
 function parseCsvRows(text: string): string[][] {
   const rows: string[][] = [];
@@ -94,110 +75,195 @@ function parseCsvRows(text: string): string[][] {
   return rows;
 }
 
+function isPgUniqueError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: string }).code;
+  const msg = (err as { message?: string }).message || '';
+  return code === '23505' || msg.toLowerCase().includes('duplicate key') || msg.includes('UNIQUE');
+}
+
+function pgErrorText(err: unknown): string {
+  if (!err || typeof err !== 'object') return '';
+  return `${(err as { message?: string }).message || ''} ${(err as { details?: string }).details || ''}`;
+}
+
+async function countTable(
+  table: string,
+  apply?: (q: any) => any
+): Promise<number> {
+  const sb = getSupabase();
+  let query = sb.from(table).select('id', { count: 'exact', head: true });
+  if (apply) {
+    query = apply(query);
+  }
+  const { count, error } = await query;
+  if (error) throw new SupabaseQueryError(error.message, error.code);
+  return count ?? 0;
+}
+
 // ---------------------------------------------------------------------------
 // DASHBOARD STATISTICS (All actual DB records)
 // ---------------------------------------------------------------------------
-adminPeopleRouter.get('/dashboard', (_req, res) => {
+adminPeopleRouter.get('/dashboard', async (_req, res) => {
   try {
-    const db = getDb();
-    const totalStudents = (db.prepare(`SELECT COUNT(*) AS c FROM students`).get() as { c: number }).c;
-    const activeStudents = (
-      db.prepare(`SELECT COUNT(*) AS c FROM students WHERE status = 'ACTIVE'`).get() as { c: number }
-    ).c;
-    const inactiveStudents = (
-      db.prepare(`SELECT COUNT(*) AS c FROM students WHERE status != 'ACTIVE'`).get() as { c: number }
-    ).c;
-    const totalTeachers = (
-      db.prepare(`SELECT COUNT(*) AS c FROM teachers WHERE status != 'REMOVED'`).get() as { c: number }
-    ).c;
-    const activeTeachers = (
-      db.prepare(`SELECT COUNT(*) AS c FROM teachers WHERE status = 'ACTIVE'`).get() as { c: number }
-    ).c;
-    const totalClasses = (
-      db.prepare(`SELECT COUNT(*) AS c FROM classes WHERE is_active = 1`).get() as { c: number }
-    ).c;
-    const totalSubjects = (
-      db.prepare(`SELECT COUNT(*) AS c FROM subjects WHERE is_archived = 0`).get() as { c: number }
-    ).c;
-    const totalSessions = (
-      db.prepare(`SELECT COUNT(*) AS c FROM academic_sessions`).get() as { c: number }
-    ).c;
-    const totalExams = (
-      db.prepare(`SELECT COUNT(*) AS c FROM examinations`).get() as { c: number }
-    ).c;
-    const halfYearlyExams = (
-      db.prepare(`SELECT COUNT(*) AS c FROM examinations WHERE exam_type = 'HALF_YEARLY'`).get() as {
-        c: number;
+    const sb = getSupabase();
+
+    const [
+      totalStudents,
+      activeStudents,
+      inactiveStudents,
+      totalTeachers,
+      activeTeachers,
+      totalClasses,
+      totalSubjects,
+      totalSessions,
+      totalExams,
+      halfYearlyExams,
+      secondExams,
+      annualExams,
+      resultsPublished,
+      marksPendingApproval,
+      marksDraft,
+      marksApprovedUnpublished,
+      resultsPendingPublish,
+      sigRowsRes,
+      currentSessRes,
+      classes,
+      allStudents,
+      examsRes,
+      sessionsList,
+      recentActRes,
+    ] = await Promise.all([
+      countTable('students'),
+      countTable('students', (q) => q.eq('status', 'ACTIVE')),
+      countTable('students', (q) => q.neq('status', 'ACTIVE')),
+      countTable('teachers', (q) => q.neq('status', 'REMOVED')),
+      countTable('teachers', (q) => q.eq('status', 'ACTIVE')),
+      countTable('classes', (q) => q.eq('is_active', 1)),
+      countTable('subjects', (q) => q.eq('is_archived', 0)),
+      countTable('academic_sessions'),
+      countTable('examinations'),
+      countTable('examinations', (q) => q.eq('exam_type', 'HALF_YEARLY')),
+      countTable('examinations', (q) => q.eq('exam_type', 'SECOND_EXAM')),
+      countTable('examinations', (q) => q.eq('exam_type', 'ANNUAL')),
+      countTable('results', (q) => q.eq('status', 'PUBLISHED')),
+      countTable('marks', (q) => q.eq('status', 'SUBMITTED')),
+      countTable('marks', (q) => q.eq('status', 'DRAFT')),
+      countTable('marks', (q) => q.eq('status', 'APPROVED')),
+      countTable('results', (q) => q.eq('status', 'APPROVED')),
+      sb.from('principal_signature').select('id').eq('is_active', 1).limit(1),
+      sb
+        .from('academic_sessions')
+        .select('id, name, is_current, is_locked')
+        .eq('is_current', 1)
+        .limit(1),
+      fetchAllRows<{ id: number; name: string; numeric_order: number }>((from, to) =>
+        sb
+          .from('classes')
+          .select('id, name, numeric_order')
+          .eq('is_active', 1)
+          .order('numeric_order', { ascending: true })
+          .order('name', { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllRows<{ id: number; current_class_id: number | null; status: string }>((from, to) =>
+        sb.from('students').select('id, current_class_id, status').range(from, to)
+      ),
+      sb
+        .from('examinations')
+        .select('id, name, exam_type, status, academic_session_id')
+        .order('id', { ascending: false })
+        .limit(8),
+      fetchAllRows<{ id: number; name: string }>((from, to) =>
+        sb.from('academic_sessions').select('id, name').range(from, to)
+      ),
+      sb
+        .from('activity_logs')
+        .select('id, actor_username, actor_role, action, entity_type, summary, created_at')
+        .order('id', { ascending: false })
+        .limit(12),
+    ]);
+
+    if (sigRowsRes.error) throw new SupabaseQueryError(sigRowsRes.error.message, sigRowsRes.error.code);
+    if (currentSessRes.error) throw new SupabaseQueryError(currentSessRes.error.message, currentSessRes.error.code);
+    if (examsRes.error) throw new SupabaseQueryError(examsRes.error.message, examsRes.error.code);
+    if (recentActRes.error) throw new SupabaseQueryError(recentActRes.error.message, recentActRes.error.code);
+
+    const hasPrincipalSignature = (sigRowsRes.data?.length ?? 0) > 0;
+    const currentSession = currentSessRes.data?.[0] ?? null;
+
+    const studentCountsByClass = new Map<number, { active: number; total: number }>();
+    for (const st of allStudents) {
+      if (!st.current_class_id) continue;
+      const cid = Number(st.current_class_id);
+      const entry = studentCountsByClass.get(cid) ?? { active: 0, total: 0 };
+      entry.total += 1;
+      if (st.status === 'ACTIVE') entry.active += 1;
+      studentCountsByClass.set(cid, entry);
+    }
+
+    const classBreakdown = classes.map((c) => {
+      const counts = studentCountsByClass.get(Number(c.id)) ?? { active: 0, total: 0 };
+      return {
+        id: Number(c.id),
+        name: c.name,
+        active_count: counts.active,
+        total_count: counts.total,
+      };
+    });
+
+    const sessNameById = new Map(sessionsList.map((s) => [Number(s.id), s.name]));
+    const recentExams = examsRes.data ?? [];
+    const examIds = recentExams.map((e) => Number(e.id));
+
+    const [examMarksRows, examResultsRows] =
+      examIds.length > 0
+        ? await Promise.all([
+            fetchAllRows<{ examination_id: number; status: string }>((from, to) =>
+              sb
+                .from('marks')
+                .select('examination_id, status')
+                .in('examination_id', examIds)
+                .range(from, to)
+            ),
+            fetchAllRows<{ examination_id: number; status: string }>((from, to) =>
+              sb
+                .from('results')
+                .select('examination_id, status')
+                .in('examination_id', examIds)
+                .eq('status', 'PUBLISHED')
+                .range(from, to)
+            ),
+          ])
+        : [[], []];
+
+    const examSummary = recentExams.map((e) => {
+      const eid = Number(e.id);
+      let draft_marks = 0;
+      let submitted_marks = 0;
+      let approved_marks = 0;
+      for (const m of examMarksRows) {
+        if (Number(m.examination_id) !== eid) continue;
+        if (m.status === 'DRAFT') draft_marks += 1;
+        else if (m.status === 'SUBMITTED') submitted_marks += 1;
+        else if (m.status === 'APPROVED') approved_marks += 1;
       }
-    ).c;
-    const secondExams = (
-      db.prepare(`SELECT COUNT(*) AS c FROM examinations WHERE exam_type = 'SECOND_EXAM'`).get() as {
-        c: number;
+      let published_results = 0;
+      for (const r of examResultsRows) {
+        if (Number(r.examination_id) === eid) published_results += 1;
       }
-    ).c;
-    const annualExams = (
-      db.prepare(`SELECT COUNT(*) AS c FROM examinations WHERE exam_type = 'ANNUAL'`).get() as {
-        c: number;
-      }
-    ).c;
-    const resultsPublished = (
-      db.prepare(`SELECT COUNT(*) AS c FROM results WHERE status = 'PUBLISHED'`).get() as { c: number }
-    ).c;
-    const marksPendingApproval = (
-      db.prepare(`SELECT COUNT(*) AS c FROM marks WHERE status = 'SUBMITTED'`).get() as { c: number }
-    ).c;
-    const marksDraft = (
-      db.prepare(`SELECT COUNT(*) AS c FROM marks WHERE status = 'DRAFT'`).get() as { c: number }
-    ).c;
-    const marksApprovedUnpublished = (
-      db.prepare(`SELECT COUNT(*) AS c FROM marks WHERE status = 'APPROVED'`).get() as { c: number }
-    ).c;
-    const resultsPendingPublish = (
-      db.prepare(`SELECT COUNT(*) AS c FROM results WHERE status = 'APPROVED'`).get() as { c: number }
-    ).c;
-    const hasPrincipalSignature = Boolean(
-      db.prepare(`SELECT 1 FROM principal_signature WHERE is_active = 1 LIMIT 1`).get()
-    );
-
-    const currentSession = db
-      .prepare(`SELECT id, name, is_current, is_locked FROM academic_sessions WHERE is_current = 1 LIMIT 1`)
-      .get() as { id: number; name: string; is_current: number; is_locked: number } | undefined;
-
-    const classBreakdown = db
-      .prepare(
-        `SELECT c.id, c.name,
-                COUNT(CASE WHEN st.status = 'ACTIVE' THEN 1 END) AS active_count,
-                COUNT(st.id) AS total_count
-         FROM classes c
-         LEFT JOIN students st ON st.current_class_id = c.id
-         WHERE c.is_active = 1
-         GROUP BY c.id, c.name
-         ORDER BY c.numeric_order ASC, c.name ASC`
-      )
-      .all();
-
-    const examSummary = db
-      .prepare(
-        `SELECT e.id, e.name, e.exam_type, e.status, acs.name AS session_name,
-                (SELECT COUNT(*) FROM marks m WHERE m.examination_id = e.id AND m.status = 'DRAFT') AS draft_marks,
-                (SELECT COUNT(*) FROM marks m WHERE m.examination_id = e.id AND m.status = 'SUBMITTED') AS submitted_marks,
-                (SELECT COUNT(*) FROM marks m WHERE m.examination_id = e.id AND m.status = 'APPROVED') AS approved_marks,
-                (SELECT COUNT(*) FROM results r WHERE r.examination_id = e.id AND r.status = 'PUBLISHED') AS published_results
-         FROM examinations e
-         JOIN academic_sessions acs ON acs.id = e.academic_session_id
-         ORDER BY e.id DESC
-         LIMIT 8`
-      )
-      .all();
-
-    const recentActivities = db
-      .prepare(
-        `SELECT id, actor_username, actor_role, action, entity_type, summary, created_at
-         FROM activity_logs
-         ORDER BY id DESC
-         LIMIT 12`
-      )
-      .all();
+      return {
+        id: eid,
+        name: e.name,
+        exam_type: e.exam_type,
+        status: e.status,
+        session_name: sessNameById.get(Number(e.academic_session_id)) ?? '',
+        draft_marks,
+        submitted_marks,
+        approved_marks,
+        published_results,
+      };
+    });
 
     res.json({
       stats: {
@@ -220,26 +286,25 @@ adminPeopleRouter.get('/dashboard', (_req, res) => {
         marksApprovedUnpublished,
         hasPrincipalSignature,
       },
-      currentSession: currentSession || null,
+      currentSession,
       classBreakdown,
       examSummary,
-      recentActivities,
+      recentActivities: recentActRes.data ?? [],
     });
   } catch (err) {
-    console.error('Dashboard stats error:', err);
-    res.status(500).json({ error: 'Unable to load dashboard statistics.' });
+    handleRouteError(res, err, 'Unable to load dashboard statistics.');
   }
 });
 
 // ---------------------------------------------------------------------------
 // ACADEMIC SESSIONS
 // ---------------------------------------------------------------------------
-adminPeopleRouter.get('/sessions', (_req, res) => {
+adminPeopleRouter.get('/sessions', async (_req, res) => {
   try {
-    const db = getDb();
-    const syncResult = syncAutoAdvanceSession(db);
+    const sb = getSupabase();
+    const syncResult = await syncAutoAdvanceSession();
     if (syncResult.advanced && syncResult.createdName) {
-      logActivity({
+      await logActivity({
         actorUsername: 'system',
         actorRole: 'SYSTEM',
         action: 'AUTO_ADVANCE_SESSION',
@@ -248,49 +313,84 @@ adminPeopleRouter.get('/sessions', (_req, res) => {
       });
     }
 
-    const rows = db
-      .prepare(
-        `SELECT s.*,
-                (SELECT COUNT(*) FROM student_enrollments se WHERE se.academic_session_id = s.id) AS enrollment_count,
-                (SELECT COUNT(*) FROM examinations e WHERE e.academic_session_id = s.id) AS exam_count
-         FROM academic_sessions s
-         ORDER BY s.is_current DESC, s.name DESC`
-      )
-      .all() as Array<{ id: number; name: string; is_current: number }>;
+    const [sessions, enrollments, exams, settingRes] = await Promise.all([
+      fetchAllRows<{
+        id: number;
+        name: string;
+        start_date: string | null;
+        end_date: string | null;
+        is_current: number;
+        is_locked: number;
+        created_at: string;
+      }>((from, to) =>
+        sb
+          .from('academic_sessions')
+          .select('*')
+          .order('is_current', { ascending: false })
+          .order('name', { ascending: false })
+          .range(from, to)
+      ),
+      fetchAllRows<{ academic_session_id: number }>((from, to) =>
+        sb.from('student_enrollments').select('academic_session_id').range(from, to)
+      ),
+      fetchAllRows<{ academic_session_id: number }>((from, to) =>
+        sb.from('examinations').select('academic_session_id').range(from, to)
+      ),
+      sb.from('school_settings').select('value').eq('key', 'auto_advance_session').maybeSingle(),
+    ]);
 
-    const settingRow = db
-      .prepare(`SELECT value FROM school_settings WHERE key = 'auto_advance_session'`)
-      .get() as { value: string } | undefined;
-    const autoAdvance = settingRow?.value !== '0';
+    if (settingRes.error) throw new SupabaseQueryError(settingRes.error.message, settingRes.error.code);
 
-    const sortedByNameDesc = [...rows].sort((a, b) => b.name.localeCompare(a.name));
+    const enrollCount = new Map<number, number>();
+    for (const e of enrollments) {
+      const sid = Number(e.academic_session_id);
+      enrollCount.set(sid, (enrollCount.get(sid) ?? 0) + 1);
+    }
+
+    const examCount = new Map<number, number>();
+    for (const ex of exams) {
+      const sid = Number(ex.academic_session_id);
+      examCount.set(sid, (examCount.get(sid) ?? 0) + 1);
+    }
+
+    const enriched = sessions.map((s) => ({
+      ...s,
+      enrollment_count: enrollCount.get(Number(s.id)) ?? 0,
+      exam_count: examCount.get(Number(s.id)) ?? 0,
+    }));
+
+    const autoAdvance = settingRes.data?.value !== '0';
+    const sortedByNameDesc = [...sessions].sort((a, b) => b.name.localeCompare(a.name));
     const latestName = sortedByNameDesc[0]?.name ?? null;
 
     res.json({
-      sessions: rows,
+      sessions: enriched,
       autoAdvance,
       detectedCalendarSession: getCalendarAcademicSession(),
       suggestedNextSession: computeNextSessionInfo(latestName),
       justAutoAdvanced: syncResult.advanced ? syncResult.createdName : null,
     });
   } catch (err) {
-    console.error('Sessions fetch error:', err);
-    res.status(500).json({ error: 'Failed to load academic sessions.' });
+    handleRouteError(res, err, 'Failed to load academic sessions.');
   }
 });
 
-adminPeopleRouter.put('/sessions/auto-advance', (req: AuthedRequest, res) => {
+adminPeopleRouter.put('/sessions/auto-advance', async (req: AuthedRequest, res) => {
   const { enabled } = req.body ?? {};
   const isEnabled = Boolean(enabled);
   try {
-    const db = getDb();
-    db.prepare(
-      `INSERT INTO school_settings (key, value, updated_at)
-       VALUES ('auto_advance_session', ?, datetime('now'))
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
-    ).run(isEnabled ? '1' : '0');
+    const sb = getSupabase();
+    const { error } = await sb.from('school_settings').upsert(
+      {
+        key: 'auto_advance_session',
+        value: isEnabled ? '1' : '0',
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'key' }
+    );
+    if (error) throw new SupabaseQueryError(error.message, error.code);
 
-    logActivity({
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
@@ -302,12 +402,11 @@ adminPeopleRouter.put('/sessions/auto-advance', (req: AuthedRequest, res) => {
 
     res.json({ autoAdvance: isEnabled });
   } catch (err) {
-    console.error('Auto-advance setting error:', err);
-    res.status(500).json({ error: 'Failed to update automatic yearly session setting.' });
+    handleRouteError(res, err, 'Failed to update automatic yearly session setting.');
   }
 });
 
-adminPeopleRouter.post('/sessions/advance', (req: AuthedRequest, res) => {
+adminPeopleRouter.post('/sessions/advance', async (req: AuthedRequest, res) => {
   const {
     name,
     startDate,
@@ -318,47 +417,64 @@ adminPeopleRouter.post('/sessions/advance', (req: AuthedRequest, res) => {
   } = req.body ?? {};
 
   try {
-    const created = runTransaction((db) => {
-      const existingRows = db
-        .prepare(`SELECT id, name, is_current FROM academic_sessions ORDER BY name DESC`)
-        .all() as Array<{ id: number; name: string; is_current: number }>;
-      const prevCurrent = existingRows.find((r) => r.is_current === 1) || existingRows[0];
-      const suggestion = computeNextSessionInfo(existingRows[0]?.name ?? null);
+    const sb = getSupabase();
+    const { data: existingRows, error: exErr } = await sb
+      .from('academic_sessions')
+      .select('id, name, is_current')
+      .order('name', { ascending: false });
+    if (exErr) throw new SupabaseQueryError(exErr.message, exErr.code);
 
-      const cleanName = typeof name === 'string' && name.trim() ? name.trim() : suggestion.name;
-      if (cleanName.length < 4 || cleanName.length > 40) {
-        throw new Error('INVALID_SESSION_NAME');
+    const prevCurrent =
+      (existingRows ?? []).find((r) => Number(r.is_current) === 1) || existingRows?.[0];
+    const suggestion = computeNextSessionInfo(existingRows?.[0]?.name ?? null);
+
+    const cleanName = typeof name === 'string' && name.trim() ? name.trim() : suggestion.name;
+    if (cleanName.length < 4 || cleanName.length > 40) {
+      res.status(400).json({ error: 'Session name must be between 4 and 40 characters (e.g., 2027-2028).' });
+      return;
+    }
+    const cleanStart =
+      typeof startDate === 'string' && startDate.trim() ? startDate.trim() : suggestion.startDate;
+    const cleanEnd =
+      typeof endDate === 'string' && endDate.trim() ? endDate.trim() : suggestion.endDate;
+
+    const makeCurrent = Boolean(setCurrent) || (existingRows?.length ?? 0) === 0;
+    if (makeCurrent) {
+      const { error: resetErr } = await sb
+        .from('academic_sessions')
+        .update({ is_current: 0 })
+        .neq('id', 0);
+      if (resetErr) throw new SupabaseQueryError(resetErr.message, resetErr.code);
+    }
+
+    const { data: created, error: insErr } = await sb
+      .from('academic_sessions')
+      .insert({
+        name: cleanName,
+        start_date: cleanStart,
+        end_date: cleanEnd,
+        is_current: makeCurrent ? 1 : 0,
+        is_locked: 0,
+      })
+      .select('*')
+      .single();
+
+    if (insErr) {
+      if (isPgUniqueError(insErr)) {
+        res.status(409).json({ error: 'An academic session with this name already exists.' });
+        return;
       }
-      const cleanStart =
-        typeof startDate === 'string' && startDate.trim() ? startDate.trim() : suggestion.startDate;
-      const cleanEnd =
-        typeof endDate === 'string' && endDate.trim() ? endDate.trim() : suggestion.endDate;
+      throw new SupabaseQueryError(insErr.message, insErr.code);
+    }
 
-      const makeCurrent = Boolean(setCurrent) || existingRows.length === 0;
-      if (makeCurrent) {
-        db.prepare(`UPDATE academic_sessions SET is_current = 0`).run();
-      }
-
-      const info = db
-        .prepare(
-          `INSERT INTO academic_sessions (name, start_date, end_date, is_current, is_locked)
-           VALUES (?, ?, ?, ?, 0)`
-        )
-        .run(cleanName, cleanStart, cleanEnd, makeCurrent ? 1 : 0);
-      const newId = Number(info.lastInsertRowid);
-
-      seedSessionDefaults(db, newId, {
-        copyTeacherAssignmentsFromSessionId: copyTeacherAssignments ? (prevCurrent?.id ?? null) : null,
-        createDefaultExams: Boolean(createDefaultExams),
-      });
-
-      return db.prepare(`SELECT * FROM academic_sessions WHERE id = ?`).get(newId) as {
-        id: number;
-        name: string;
-      };
+    await seedSessionDefaults(Number(created.id), {
+      copyTeacherAssignmentsFromSessionId: copyTeacherAssignments
+        ? (prevCurrent ? Number(prevCurrent.id) : null)
+        : null,
+      createDefaultExams: Boolean(createDefaultExams),
     });
 
-    logActivity({
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
@@ -370,22 +486,12 @@ adminPeopleRouter.post('/sessions/advance', (req: AuthedRequest, res) => {
     });
 
     res.status(201).json({ session: created });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '';
-    if (msg === 'INVALID_SESSION_NAME') {
-      res.status(400).json({ error: 'Session name must be between 4 and 40 characters (e.g., 2027-2028).' });
-      return;
-    }
-    if (msg.includes('UNIQUE')) {
-      res.status(409).json({ error: 'An academic session with this name already exists.' });
-      return;
-    }
-    console.error('Advance session error:', err);
-    res.status(500).json({ error: 'Failed to create next-year academic session.' });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to create next-year academic session.');
   }
 });
 
-adminPeopleRouter.post('/sessions', (req: AuthedRequest, res) => {
+adminPeopleRouter.post('/sessions', async (req: AuthedRequest, res) => {
   const {
     name,
     startDate,
@@ -401,58 +507,69 @@ adminPeopleRouter.post('/sessions', (req: AuthedRequest, res) => {
   }
 
   try {
-    const created = runTransaction((db) => {
-      const existingRows = db
-        .prepare(`SELECT id, is_current FROM academic_sessions ORDER BY is_current DESC, id DESC`)
-        .all() as Array<{ id: number; is_current: number }>;
-      const prevCurrent = existingRows[0];
-      const makeCurrent = Boolean(isCurrent) || existingRows.length === 0;
-      if (makeCurrent) {
-        db.prepare(`UPDATE academic_sessions SET is_current = 0`).run();
+    const sb = getSupabase();
+    const { data: existingRows, error: exErr } = await sb
+      .from('academic_sessions')
+      .select('id, is_current')
+      .order('is_current', { ascending: false })
+      .order('id', { ascending: false });
+    if (exErr) throw new SupabaseQueryError(exErr.message, exErr.code);
+
+    const prevCurrent = existingRows?.[0];
+    const makeCurrent = Boolean(isCurrent) || (existingRows?.length ?? 0) === 0;
+    if (makeCurrent) {
+      const { error: resetErr } = await sb
+        .from('academic_sessions')
+        .update({ is_current: 0 })
+        .neq('id', 0);
+      if (resetErr) throw new SupabaseQueryError(resetErr.message, resetErr.code);
+    }
+
+    const { data: created, error: insErr } = await sb
+      .from('academic_sessions')
+      .insert({
+        name: cleanName,
+        start_date: typeof startDate === 'string' && startDate.trim() ? startDate.trim() : null,
+        end_date: typeof endDate === 'string' && endDate.trim() ? endDate.trim() : null,
+        is_current: makeCurrent ? 1 : 0,
+        is_locked: 0,
+      })
+      .select('*')
+      .single();
+
+    if (insErr) {
+      if (isPgUniqueError(insErr)) {
+        res.status(409).json({ error: 'An academic session with this name already exists.' });
+        return;
       }
-      const info = db
-        .prepare(
-          `INSERT INTO academic_sessions (name, start_date, end_date, is_current, is_locked)
-           VALUES (?, ?, ?, ?, 0)`
-        )
-        .run(
-          cleanName,
-          typeof startDate === 'string' && startDate.trim() ? startDate.trim() : null,
-          typeof endDate === 'string' && endDate.trim() ? endDate.trim() : null,
-          makeCurrent ? 1 : 0
-        );
-      const newId = Number(info.lastInsertRowid);
-      seedSessionDefaults(db, newId, {
-        copyTeacherAssignmentsFromSessionId: copyTeacherAssignments ? (prevCurrent?.id ?? null) : null,
-        createDefaultExams: Boolean(createDefaultExams),
-      });
-      return db.prepare(`SELECT * FROM academic_sessions WHERE id = ?`).get(newId);
+      throw new SupabaseQueryError(insErr.message, insErr.code);
+    }
+
+    await seedSessionDefaults(Number(created.id), {
+      copyTeacherAssignmentsFromSessionId: copyTeacherAssignments
+        ? (prevCurrent ? Number(prevCurrent.id) : null)
+        : null,
+      createDefaultExams: Boolean(createDefaultExams),
     });
 
-    logActivity({
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
       action: 'CREATE_SESSION',
       entityType: 'academic_session',
-      entityId: (created as { id: number }).id,
+      entityId: created.id,
       summary: `Created academic session "${cleanName}".`,
       ipAddress: getClientIp(req),
     });
 
     res.status(201).json({ session: created });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '';
-    if (msg.includes('UNIQUE')) {
-      res.status(409).json({ error: 'An academic session with this name already exists.' });
-      return;
-    }
-    console.error('Session create error:', err);
-    res.status(500).json({ error: 'Failed to create academic session.' });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to create academic session.');
   }
 });
 
-adminPeopleRouter.put('/sessions/:id', (req: AuthedRequest, res) => {
+adminPeopleRouter.put('/sessions/:id', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid session ID.' });
@@ -462,162 +579,196 @@ adminPeopleRouter.put('/sessions/:id', (req: AuthedRequest, res) => {
   if (name !== undefined) {
     const trimmed = typeof name === 'string' ? name.trim() : '';
     if (trimmed.length < 4 || trimmed.length > 40) {
-      res.status(400).json({ error: 'Session name must be between 4 and 40 characters (e.g., 2026-2027 or 2027).' });
+      res.status(400).json({
+        error: 'Session name must be between 4 and 40 characters (e.g., 2026-2027 or 2027).',
+      });
       return;
     }
   }
 
   try {
-    const updated = runTransaction((db) => {
-      const existing = db.prepare(`SELECT * FROM academic_sessions WHERE id = ?`).get(id) as
-        | { id: number; name: string; start_date: string | null; end_date: string | null; is_current: number; is_locked: number }
-        | undefined;
-      if (!existing) return null;
-
-      if (isCurrent === true) {
-        db.prepare(`UPDATE academic_sessions SET is_current = 0`).run();
-      }
-      db.prepare(
-        `UPDATE academic_sessions
-         SET name = ?, start_date = ?, end_date = ?, is_current = ?, is_locked = ?
-         WHERE id = ?`
-      ).run(
-        typeof name === 'string' && name.trim() ? name.trim() : existing.name,
-        startDate !== undefined ? (startDate ? String(startDate).trim() : null) : existing.start_date,
-        endDate !== undefined ? (endDate ? String(endDate).trim() : null) : existing.end_date,
-        isCurrent !== undefined ? (isCurrent ? 1 : 0) : existing.is_current,
-        isLocked !== undefined ? (isLocked ? 1 : 0) : existing.is_locked,
-        id
-      );
-      return db.prepare(`SELECT * FROM academic_sessions WHERE id = ?`).get(id);
-    });
-
-    if (!updated) {
+    const sb = getSupabase();
+    const { data: existing, error: exErr } = await sb
+      .from('academic_sessions')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+    if (exErr) throw new SupabaseQueryError(exErr.message, exErr.code);
+    if (!existing) {
       res.status(404).json({ error: 'Academic session not found.' });
       return;
     }
 
-    logActivity({
+    if (isCurrent === true) {
+      const { error: resetErr } = await sb
+        .from('academic_sessions')
+        .update({ is_current: 0 })
+        .neq('id', 0);
+      if (resetErr) throw new SupabaseQueryError(resetErr.message, resetErr.code);
+    }
+
+    const { data: updated, error: updErr } = await sb
+      .from('academic_sessions')
+      .update({
+        name: typeof name === 'string' && name.trim() ? name.trim() : existing.name,
+        start_date:
+          startDate !== undefined ? (startDate ? String(startDate).trim() : null) : existing.start_date,
+        end_date:
+          endDate !== undefined ? (endDate ? String(endDate).trim() : null) : existing.end_date,
+        is_current: isCurrent !== undefined ? (isCurrent ? 1 : 0) : existing.is_current,
+        is_locked: isLocked !== undefined ? (isLocked ? 1 : 0) : existing.is_locked,
+      })
+      .eq('id', id)
+      .select('*')
+      .single();
+
+    if (updErr) {
+      if (isPgUniqueError(updErr)) {
+        res.status(409).json({ error: 'Another academic session already has that name.' });
+        return;
+      }
+      throw new SupabaseQueryError(updErr.message, updErr.code);
+    }
+
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
       action: 'UPDATE_SESSION',
       entityType: 'academic_session',
       entityId: id,
-      summary: `Updated academic session "${(updated as { name: string }).name}".`,
+      summary: `Updated academic session "${updated.name}".`,
       ipAddress: getClientIp(req),
     });
 
     res.json({ session: updated });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '';
-    if (msg.includes('UNIQUE')) {
-      res.status(409).json({ error: 'Another academic session already has that name.' });
-      return;
-    }
-    console.error('Session update error:', err);
-    res.status(500).json({ error: 'Failed to update academic session.' });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to update academic session.');
   }
 });
 
-adminPeopleRouter.delete('/sessions/:id', (req: AuthedRequest, res) => {
+adminPeopleRouter.delete('/sessions/:id', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid session ID.' });
     return;
   }
   try {
-    const deletedName = runTransaction((db) => {
-      const total = (db.prepare(`SELECT COUNT(*) AS c FROM academic_sessions`).get() as { c: number }).c;
-      if (total <= 1) throw new Error('LAST_SESSION');
+    const sb = getSupabase();
+    const total = await countTable('academic_sessions');
+    if (total <= 1) {
+      res.status(400).json({ error: 'Cannot delete the only remaining academic session. Edit it instead.' });
+      return;
+    }
 
-      const existing = db
-        .prepare(`SELECT id, name, is_current FROM academic_sessions WHERE id = ?`)
-        .get(id) as { id: number; name: string; is_current: number } | undefined;
-      if (!existing) return null;
-
-      const enrolls = (
-        db.prepare(`SELECT COUNT(*) AS c FROM student_enrollments WHERE academic_session_id = ?`).get(id) as { c: number }
-      ).c;
-      const marks = (
-        db.prepare(`SELECT COUNT(*) AS c FROM marks WHERE academic_session_id = ?`).get(id) as { c: number }
-      ).c;
-      const results = (
-        db.prepare(`SELECT COUNT(*) AS c FROM results WHERE academic_session_id = ?`).get(id) as { c: number }
-      ).c;
-      if (enrolls > 0 || marks > 0 || results > 0) {
-        throw new Error('SESSION_HAS_RECORDS');
-      }
-
-      db.prepare(`DELETE FROM teacher_assignments WHERE academic_session_id = ?`).run(id);
-      db.prepare(`DELETE FROM examinations WHERE academic_session_id = ?`).run(id);
-      db.prepare(`DELETE FROM academic_sessions WHERE id = ?`).run(id);
-
-      if (existing.is_current) {
-        const nextRow = db
-          .prepare(`SELECT id FROM academic_sessions ORDER BY name DESC LIMIT 1`)
-          .get() as { id: number } | undefined;
-        if (nextRow) {
-          db.prepare(`UPDATE academic_sessions SET is_current = 1 WHERE id = ?`).run(nextRow.id);
-        }
-      }
-      return existing.name;
-    });
-
-    if (!deletedName) {
+    const { data: existing, error: exErr } = await sb
+      .from('academic_sessions')
+      .select('id, name, is_current')
+      .eq('id', id)
+      .maybeSingle();
+    if (exErr) throw new SupabaseQueryError(exErr.message, exErr.code);
+    if (!existing) {
       res.status(404).json({ error: 'Academic session not found.' });
       return;
     }
 
-    logActivity({
+    const [enrolls, marksCount, resultsCount] = await Promise.all([
+      countTable('student_enrollments', (q) => q.eq('academic_session_id', id)),
+      countTable('marks', (q) => q.eq('academic_session_id', id)),
+      countTable('results', (q) => q.eq('academic_session_id', id)),
+    ]);
+
+    if (enrolls > 0 || marksCount > 0 || resultsCount > 0) {
+      res.status(409).json({
+        error: 'This session has student enrollments, marks, or results. Lock it instead of deleting.',
+      });
+      return;
+    }
+
+    await sb.from('teacher_assignments').delete().eq('academic_session_id', id);
+    await sb.from('examinations').delete().eq('academic_session_id', id);
+    const { error: delErr } = await sb.from('academic_sessions').delete().eq('id', id);
+    if (delErr) throw new SupabaseQueryError(delErr.message, delErr.code);
+
+    if (existing.is_current) {
+      const { data: nextRows } = await sb
+        .from('academic_sessions')
+        .select('id')
+        .order('name', { ascending: false })
+        .limit(1);
+      if (nextRows?.[0]) {
+        await sb.from('academic_sessions').update({ is_current: 1 }).eq('id', nextRows[0].id);
+      }
+    }
+
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
       action: 'DELETE_SESSION',
       entityType: 'academic_session',
       entityId: id,
-      summary: `Deleted empty academic session "${deletedName}".`,
+      summary: `Deleted empty academic session "${existing.name}".`,
       ipAddress: getClientIp(req),
     });
 
-    res.json({ ok: true, message: `Deleted session "${deletedName}".` });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '';
-    if (msg === 'LAST_SESSION') {
-      res.status(400).json({ error: 'Cannot delete the only remaining academic session. Edit it instead.' });
-      return;
-    }
-    if (msg === 'SESSION_HAS_RECORDS') {
-      res.status(409).json({
-        error: 'This session has student enrollments, marks, or results. Lock it instead of deleting.',
-      });
-      return;
-    }
-    console.error('Delete session error:', err);
-    res.status(500).json({ error: 'Failed to delete academic session.' });
+    res.json({ ok: true, message: `Deleted session "${existing.name}".` });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to delete academic session.');
   }
 });
 
 // ---------------------------------------------------------------------------
 // CLASSES & SECTIONS
 // ---------------------------------------------------------------------------
-adminPeopleRouter.get('/classes', (_req, res) => {
+adminPeopleRouter.get('/classes', async (_req, res) => {
   try {
-    const db = getDb();
-    const classes = db
-      .prepare(
-        `SELECT c.*,
-                (SELECT COUNT(*) FROM students st WHERE st.current_class_id = c.id AND st.status = 'ACTIVE') AS active_student_count,
-                (SELECT COUNT(*) FROM students st WHERE st.current_class_id = c.id) AS total_student_count,
-                (SELECT COUNT(*) FROM class_subjects cs JOIN subjects s ON s.id = cs.subject_id WHERE cs.class_id = c.id AND s.is_archived = 0) AS subject_count
-         FROM classes c
-         ORDER BY c.numeric_order ASC, c.name ASC`
-      )
-      .all() as Array<Record<string, unknown>>;
+    const sb = getSupabase();
+    const [classes, sections, students, classSubjects, subjects] = await Promise.all([
+      fetchAllRows<Record<string, unknown>>((from, to) =>
+        sb
+          .from('classes')
+          .select('*')
+          .order('numeric_order', { ascending: true })
+          .order('name', { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllRows<Record<string, unknown>>((from, to) =>
+        sb
+          .from('sections')
+          .select('*')
+          .order('class_id', { ascending: true })
+          .order('name', { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllRows<{ id: number; current_class_id: number | null; status: string }>((from, to) =>
+        sb.from('students').select('id, current_class_id, status').range(from, to)
+      ),
+      fetchAllRows<{ class_id: number; subject_id: number }>((from, to) =>
+        sb.from('class_subjects').select('class_id, subject_id').range(from, to)
+      ),
+      fetchAllRows<{ id: number; is_archived: number }>((from, to) =>
+        sb.from('subjects').select('id, is_archived').eq('is_archived', 0).range(from, to)
+      ),
+    ]);
 
-    const sections = db
-      .prepare(`SELECT * FROM sections ORDER BY class_id ASC, name ASC`)
-      .all() as Array<Record<string, unknown>>;
+    const activeSubjectIds = new Set(subjects.map((s) => Number(s.id)));
+    const studentCountMap = new Map<number, { active: number; total: number }>();
+    for (const st of students) {
+      if (!st.current_class_id) continue;
+      const cid = Number(st.current_class_id);
+      const entry = studentCountMap.get(cid) ?? { active: 0, total: 0 };
+      entry.total += 1;
+      if (st.status === 'ACTIVE') entry.active += 1;
+      studentCountMap.set(cid, entry);
+    }
+
+    const subjCountMap = new Map<number, number>();
+    for (const cs of classSubjects) {
+      if (!activeSubjectIds.has(Number(cs.subject_id))) continue;
+      const cid = Number(cs.class_id);
+      subjCountMap.set(cid, (subjCountMap.get(cid) ?? 0) + 1);
+    }
 
     const sectionsByClass = new Map<number, Array<Record<string, unknown>>>();
     for (const sec of sections) {
@@ -627,19 +778,25 @@ adminPeopleRouter.get('/classes', (_req, res) => {
       sectionsByClass.set(cid, list);
     }
 
-    const enriched = classes.map((c) => ({
-      ...c,
-      sections: sectionsByClass.get(Number(c.id)) ?? [],
-    }));
+    const enriched = classes.map((c) => {
+      const cid = Number(c.id);
+      const counts = studentCountMap.get(cid) ?? { active: 0, total: 0 };
+      return {
+        ...c,
+        active_student_count: counts.active,
+        total_student_count: counts.total,
+        subject_count: subjCountMap.get(cid) ?? 0,
+        sections: sectionsByClass.get(cid) ?? [],
+      };
+    });
 
     res.json({ classes: enriched });
   } catch (err) {
-    console.error('Classes fetch error:', err);
-    res.status(500).json({ error: 'Failed to load classes.' });
+    handleRouteError(res, err, 'Failed to load classes.');
   }
 });
 
-adminPeopleRouter.post('/classes', (req: AuthedRequest, res) => {
+adminPeopleRouter.post('/classes', async (req: AuthedRequest, res) => {
   const { name, numericOrder, description, sections } = req.body ?? {};
   const cleanName = typeof name === 'string' ? name.trim() : '';
   if (cleanName.length < 1 || cleanName.length > 60) {
@@ -650,50 +807,56 @@ adminPeopleRouter.post('/classes', (req: AuthedRequest, res) => {
   const cleanDesc = typeof description === 'string' ? description.trim().slice(0, 250) : '';
 
   try {
-    const createdId = runTransaction((db) => {
-      const info = db
-        .prepare(
-          `INSERT INTO classes (name, numeric_order, description, is_active) VALUES (?, ?, ?, 1)`
-        )
-        .run(cleanName, order, cleanDesc);
-      const classId = Number(info.lastInsertRowid);
+    const sb = getSupabase();
+    const { data: created, error: insErr } = await sb
+      .from('classes')
+      .insert({
+        name: cleanName,
+        numeric_order: order,
+        description: cleanDesc,
+        is_active: 1,
+      })
+      .select('id')
+      .single();
 
-      const secList: string[] = Array.isArray(sections)
-        ? sections.map((s) => String(s).trim()).filter(Boolean)
-        : [];
-      const insertSec = db.prepare(
-        `INSERT OR IGNORE INTO sections (class_id, name, is_active) VALUES (?, ?, 1)`
-      );
-      for (const secName of secList) {
-        insertSec.run(classId, secName.slice(0, 20));
+    if (insErr) {
+      if (isPgUniqueError(insErr)) {
+        res.status(409).json({ error: 'A class with this name already exists.' });
+        return;
       }
-      return classId;
-    });
+      throw new SupabaseQueryError(insErr.message, insErr.code);
+    }
 
-    logActivity({
+    const classId = Number(created.id);
+    const secList: string[] = Array.isArray(sections)
+      ? Array.from(new Set(sections.map((s) => String(s).trim().slice(0, 20)).filter(Boolean)))
+      : [];
+
+    if (secList.length > 0) {
+      await sb.from('sections').upsert(
+        secList.map((secName) => ({ class_id: classId, name: secName, is_active: 1 })),
+        { onConflict: 'class_id,name', ignoreDuplicates: true }
+      );
+    }
+
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
       action: 'CREATE_CLASS',
       entityType: 'class',
-      entityId: createdId,
+      entityId: classId,
       summary: `Created class "${cleanName}".`,
       ipAddress: getClientIp(req),
     });
 
-    res.status(201).json({ id: createdId });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '';
-    if (msg.includes('UNIQUE')) {
-      res.status(409).json({ error: 'A class with this name already exists.' });
-      return;
-    }
-    console.error('Class create error:', err);
-    res.status(500).json({ error: 'Failed to create class.' });
+    res.status(201).json({ id: classId });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to create class.');
   }
 });
 
-adminPeopleRouter.put('/classes/:id', (req: AuthedRequest, res) => {
+adminPeopleRouter.put('/classes/:id', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid class ID.' });
@@ -701,50 +864,59 @@ adminPeopleRouter.put('/classes/:id', (req: AuthedRequest, res) => {
   }
   const { name, numericOrder, description, isActive } = req.body ?? {};
   try {
-    const db = getDb();
-    const existing = db.prepare(`SELECT * FROM classes WHERE id = ?`).get(id) as
-      | { id: number; name: string; numeric_order: number; description: string; is_active: number }
-      | undefined;
+    const sb = getSupabase();
+    const { data: existing, error: exErr } = await sb
+      .from('classes')
+      .select('id, name, numeric_order, description, is_active')
+      .eq('id', id)
+      .maybeSingle();
+    if (exErr) throw new SupabaseQueryError(exErr.message, exErr.code);
     if (!existing) {
       res.status(404).json({ error: 'Class not found.' });
       return;
     }
-    db.prepare(
-      `UPDATE classes SET name = ?, numeric_order = ?, description = ?, is_active = ? WHERE id = ?`
-    ).run(
-      typeof name === 'string' && name.trim() ? name.trim() : existing.name,
-      numericOrder !== undefined && Number.isFinite(Number(numericOrder))
-        ? Number(numericOrder)
-        : existing.numeric_order,
-      description !== undefined ? String(description).trim().slice(0, 250) : existing.description,
-      isActive !== undefined ? (isActive ? 1 : 0) : existing.is_active,
-      id
-    );
 
-    logActivity({
+    const nextName = typeof name === 'string' && name.trim() ? name.trim() : existing.name;
+    const { error: updErr } = await sb
+      .from('classes')
+      .update({
+        name: nextName,
+        numeric_order:
+          numericOrder !== undefined && Number.isFinite(Number(numericOrder))
+            ? Number(numericOrder)
+            : existing.numeric_order,
+        description:
+          description !== undefined ? String(description).trim().slice(0, 250) : existing.description,
+        is_active: isActive !== undefined ? (isActive ? 1 : 0) : existing.is_active,
+      })
+      .eq('id', id);
+
+    if (updErr) {
+      if (isPgUniqueError(updErr)) {
+        res.status(409).json({ error: 'Another class already uses this name.' });
+        return;
+      }
+      throw new SupabaseQueryError(updErr.message, updErr.code);
+    }
+
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
       action: 'UPDATE_CLASS',
       entityType: 'class',
       entityId: id,
-      summary: `Updated class "${typeof name === 'string' && name.trim() ? name.trim() : existing.name}".`,
+      summary: `Updated class "${nextName}".`,
       ipAddress: getClientIp(req),
     });
 
     res.json({ ok: true });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '';
-    if (msg.includes('UNIQUE')) {
-      res.status(409).json({ error: 'Another class already uses this name.' });
-      return;
-    }
-    console.error('Class update error:', err);
-    res.status(500).json({ error: 'Failed to update class.' });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to update class.');
   }
 });
 
-adminPeopleRouter.post('/classes/:classId/sections', (req: AuthedRequest, res) => {
+adminPeopleRouter.post('/classes/:classId/sections', async (req: AuthedRequest, res) => {
   const classId = Number(req.params.classId);
   const { name } = req.body ?? {};
   const cleanName = typeof name === 'string' ? name.trim().slice(0, 20) : '';
@@ -753,179 +925,328 @@ adminPeopleRouter.post('/classes/:classId/sections', (req: AuthedRequest, res) =
     return;
   }
   try {
-    const db = getDb();
-    const info = db
-      .prepare(`INSERT INTO sections (class_id, name, is_active) VALUES (?, ?, 1)`)
-      .run(classId, cleanName);
+    const sb = getSupabase();
+    const { data: created, error: insErr } = await sb
+      .from('sections')
+      .insert({ class_id: classId, name: cleanName, is_active: 1 })
+      .select('id')
+      .single();
 
-    logActivity({
+    if (insErr) {
+      if (isPgUniqueError(insErr)) {
+        res.status(409).json({ error: 'This section already exists in the selected class.' });
+        return;
+      }
+      throw new SupabaseQueryError(insErr.message, insErr.code);
+    }
+
+    const secId = Number(created.id);
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
       action: 'CREATE_SECTION',
       entityType: 'section',
-      entityId: Number(info.lastInsertRowid),
+      entityId: secId,
       summary: `Added section "${cleanName}" to class #${classId}.`,
       ipAddress: getClientIp(req),
     });
 
-    res.status(201).json({ id: Number(info.lastInsertRowid), class_id: classId, name: cleanName, is_active: 1 });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '';
-    if (msg.includes('UNIQUE')) {
-      res.status(409).json({ error: 'This section already exists in the selected class.' });
-      return;
-    }
-    console.error('Section create error:', err);
-    res.status(500).json({ error: 'Failed to add section.' });
+    res.status(201).json({ id: secId, class_id: classId, name: cleanName, is_active: 1 });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to add section.');
   }
 });
 
-adminPeopleRouter.delete('/sections/:id', (req: AuthedRequest, res) => {
+adminPeopleRouter.delete('/sections/:id', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid section ID.' });
     return;
   }
   try {
-    const db = getDb();
-    const inUse = db
-      .prepare(
-        `SELECT (
-           (SELECT COUNT(*) FROM students WHERE current_section_id = ?) +
-           (SELECT COUNT(*) FROM student_enrollments WHERE section_id = ?) +
-           (SELECT COUNT(*) FROM marks WHERE section_id = ?)
-         ) AS c`
-      )
-      .get(id, id, id) as { c: number };
+    const sb = getSupabase();
+    const [c1, c2, c3] = await Promise.all([
+      countTable('students', (q) => q.eq('current_section_id', id)),
+      countTable('student_enrollments', (q) => q.eq('section_id', id)),
+      countTable('marks', (q) => q.eq('section_id', id)),
+    ]);
 
-    if (inUse.c > 0) {
-      db.prepare(`UPDATE sections SET is_active = 0 WHERE id = ?`).run(id);
-      res.json({ ok: true, archived: true, message: 'Section has linked historical records and was deactivated instead of deleted.' });
+    if (c1 + c2 + c3 > 0) {
+      await sb.from('sections').update({ is_active: 0 }).eq('id', id);
+      res.json({
+        ok: true,
+        archived: true,
+        message: 'Section has linked historical records and was deactivated instead of deleted.',
+      });
       return;
     }
 
-    db.prepare(`DELETE FROM sections WHERE id = ?`).run(id);
+    await sb.from('sections').delete().eq('id', id);
     res.json({ ok: true, archived: false });
   } catch (err) {
-    console.error('Section delete error:', err);
-    res.status(500).json({ error: 'Failed to remove section.' });
+    handleRouteError(res, err, 'Failed to remove section.');
   }
 });
 
 // ---------------------------------------------------------------------------
 // STUDENT MANAGEMENT
 // ---------------------------------------------------------------------------
-adminPeopleRouter.get('/students', (req, res) => {
+adminPeopleRouter.get('/students', async (req, res) => {
   try {
-    const db = getDb();
+    const sb = getSupabase();
     const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
     const classId = req.query.classId ? Number(req.query.classId) : null;
     const status = typeof req.query.status === 'string' ? req.query.status.trim().toUpperCase() : '';
     const sessionId = req.query.sessionId ? Number(req.query.sessionId) : null;
 
-    const conditions: string[] = [];
-    const params: Array<string | number> = [];
+    const [students, users, classes, sections, photos, enrollments] = await Promise.all([
+      fetchAllRows<Record<string, unknown>>((from, to) =>
+        sb.from('students').select('*').range(from, to)
+      ),
+      fetchAllRows<{ id: number; username: string; is_active: number; last_login_at: string | null }>((from, to) =>
+        sb.from('users').select('id, username, is_active, last_login_at').range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string; numeric_order: number }>((from, to) =>
+        sb.from('classes').select('id, name, numeric_order').range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string }>((from, to) =>
+        sb.from('sections').select('id, name').range(from, to)
+      ),
+      fetchAllRows<{ student_id: number; uploaded_at: string }>((from, to) =>
+        sb.from('student_photographs').select('student_id, uploaded_at').range(from, to)
+      ),
+      sessionId && Number.isInteger(sessionId)
+        ? fetchAllRows<{
+            student_id: number;
+            class_id: number;
+            section_id: number | null;
+            roll_number: number;
+          }>((from, to) =>
+            sb
+              .from('student_enrollments')
+              .select('student_id, class_id, section_id, roll_number')
+              .eq('academic_session_id', sessionId)
+              .range(from, to)
+          )
+        : Promise.resolve([]),
+    ]);
 
-    if (search) {
-      conditions.push(
-        `(LOWER(st.full_name) LIKE ? OR LOWER(st.admission_number) LIKE ? OR LOWER(u.username) LIKE ? OR LOWER(st.student_code) LIKE ? OR LOWER(st.guardian_name) LIKE ? OR LOWER(st.mother_name) LIKE ? OR LOWER(st.guardian_phone) LIKE ? OR CAST(st.current_roll_number AS TEXT) LIKE ?)`
-      );
-      const pattern = `%${search}%`;
-      params.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern);
-    }
+    const userMap = new Map(users.map((u) => [Number(u.id), u]));
+    const classMap = new Map(classes.map((c) => [Number(c.id), c]));
+    const sectionMap = new Map(sections.map((s) => [Number(s.id), s.name]));
+    const photoMap = new Map(photos.map((p) => [Number(p.student_id), p.uploaded_at]));
+    const studentMap = new Map(students.map((st) => [Number(st.id), st]));
 
-    if (classId && Number.isInteger(classId)) {
-      if (sessionId && Number.isInteger(sessionId)) {
-        conditions.push(`se.class_id = ?`);
-      } else {
-        conditions.push(`st.current_class_id = ?`);
-      }
-      params.push(classId);
-    }
+    type StudentRowView = {
+      id: number;
+      student_code: string;
+      user_id: number;
+      full_name: string;
+      admission_number: string;
+      current_class_id: number | null;
+      current_section_id: number | null;
+      current_roll_number: number | null;
+      class_name: string | null;
+      section_name: string | null;
+      _class_order: number;
+      date_of_birth: string | null;
+      gender: string | null;
+      guardian_name: string;
+      mother_name: string;
+      guardian_phone: string;
+      previous_school: string;
+      admission_date: string | null;
+      address: string;
+      status: string;
+      username: string;
+      account_active: number;
+      last_login_at: string | null;
+      has_photo: number;
+      photo_updated_at: string | null;
+      created_at: string;
+    };
 
-    if (status && ['ACTIVE', 'INACTIVE', 'ALUMNI'].includes(status)) {
-      conditions.push(`st.status = ?`);
-      params.push(status);
-    }
+    const rawList: StudentRowView[] = [];
 
-    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-
-    let rows: unknown[];
     if (sessionId && Number.isInteger(sessionId)) {
-      rows = db
-        .prepare(
-          `SELECT
-            st.id, st.student_code, st.user_id, st.full_name, st.admission_number,
-            se.class_id AS current_class_id, se.section_id AS current_section_id,
-            se.roll_number AS current_roll_number,
-            c.name AS class_name, sec.name AS section_name,
-            st.date_of_birth, st.gender, st.guardian_name, st.mother_name,
-            st.guardian_phone, st.previous_school, st.admission_date, st.address,
-            st.status, u.username, u.is_active AS account_active, u.last_login_at,
-            CASE WHEN sp.id IS NOT NULL THEN 1 ELSE 0 END AS has_photo,
-            sp.uploaded_at AS photo_updated_at,
-            st.created_at
-           FROM student_enrollments se
-           JOIN students st ON st.id = se.student_id
-           JOIN users u ON u.id = st.user_id
-           LEFT JOIN classes c ON c.id = se.class_id
-           LEFT JOIN sections sec ON sec.id = se.section_id
-           LEFT JOIN student_photographs sp ON sp.student_id = st.id
-           WHERE se.academic_session_id = ? ${conditions.length > 0 ? 'AND ' + conditions.join(' AND ') : ''}
-           ORDER BY c.numeric_order ASC, sec.name ASC, se.roll_number ASC, st.full_name ASC`
-        )
-        .all(sessionId, ...params);
+      for (const se of enrollments) {
+        const st = studentMap.get(Number(se.student_id));
+        if (!st) continue;
+        const u = userMap.get(Number(st.user_id));
+        if (!u) continue;
+        const cid = Number(se.class_id);
+        const secId = se.section_id ? Number(se.section_id) : null;
+        const cls = classMap.get(cid);
+        const photoAt = photoMap.get(Number(st.id)) ?? null;
+        rawList.push({
+          id: Number(st.id),
+          student_code: String(st.student_code),
+          user_id: Number(st.user_id),
+          full_name: String(st.full_name),
+          admission_number: String(st.admission_number),
+          current_class_id: cid,
+          current_section_id: secId,
+          current_roll_number: Number(se.roll_number),
+          class_name: cls?.name ?? null,
+          section_name: secId ? (sectionMap.get(secId) ?? null) : null,
+          _class_order: cls?.numeric_order ?? 999,
+          date_of_birth: (st.date_of_birth as string | null) ?? null,
+          gender: (st.gender as string | null) ?? null,
+          guardian_name: String(st.guardian_name ?? ''),
+          mother_name: String(st.mother_name ?? ''),
+          guardian_phone: String(st.guardian_phone ?? ''),
+          previous_school: String(st.previous_school ?? ''),
+          admission_date: (st.admission_date as string | null) ?? null,
+          address: String(st.address ?? ''),
+          status: String(st.status),
+          username: u.username,
+          account_active: u.is_active,
+          last_login_at: u.last_login_at,
+          has_photo: photoAt ? 1 : 0,
+          photo_updated_at: photoAt,
+          created_at: String(st.created_at),
+        });
+      }
     } else {
-      rows = db
-        .prepare(
-          `SELECT
-            st.id, st.student_code, st.user_id, st.full_name, st.admission_number,
-            st.current_class_id, st.current_section_id, st.current_roll_number,
-            c.name AS class_name, sec.name AS section_name,
-            st.date_of_birth, st.gender, st.guardian_name, st.mother_name,
-            st.guardian_phone, st.previous_school, st.admission_date, st.address,
-            st.status, u.username, u.is_active AS account_active, u.last_login_at,
-            CASE WHEN sp.id IS NOT NULL THEN 1 ELSE 0 END AS has_photo,
-            sp.uploaded_at AS photo_updated_at,
-            st.created_at
-           FROM students st
-           JOIN users u ON u.id = st.user_id
-           LEFT JOIN classes c ON c.id = st.current_class_id
-           LEFT JOIN sections sec ON sec.id = st.current_section_id
-           LEFT JOIN student_photographs sp ON sp.student_id = st.id
-           ${whereClause}
-           ORDER BY c.numeric_order ASC, sec.name ASC, st.current_roll_number ASC, st.full_name ASC`
-        )
-        .all(...params);
+      for (const st of students) {
+        const u = userMap.get(Number(st.user_id));
+        if (!u) continue;
+        const cid = st.current_class_id ? Number(st.current_class_id) : null;
+        const secId = st.current_section_id ? Number(st.current_section_id) : null;
+        const cls = cid ? classMap.get(cid) : undefined;
+        const photoAt = photoMap.get(Number(st.id)) ?? null;
+        rawList.push({
+          id: Number(st.id),
+          student_code: String(st.student_code),
+          user_id: Number(st.user_id),
+          full_name: String(st.full_name),
+          admission_number: String(st.admission_number),
+          current_class_id: cid,
+          current_section_id: secId,
+          current_roll_number: st.current_roll_number !== null && st.current_roll_number !== undefined ? Number(st.current_roll_number) : null,
+          class_name: cls?.name ?? null,
+          section_name: secId ? (sectionMap.get(secId) ?? null) : null,
+          _class_order: cls?.numeric_order ?? 999,
+          date_of_birth: (st.date_of_birth as string | null) ?? null,
+          gender: (st.gender as string | null) ?? null,
+          guardian_name: String(st.guardian_name ?? ''),
+          mother_name: String(st.mother_name ?? ''),
+          guardian_phone: String(st.guardian_phone ?? ''),
+          previous_school: String(st.previous_school ?? ''),
+          admission_date: (st.admission_date as string | null) ?? null,
+          address: String(st.address ?? ''),
+          status: String(st.status),
+          username: u.username,
+          account_active: u.is_active,
+          last_login_at: u.last_login_at,
+          has_photo: photoAt ? 1 : 0,
+          photo_updated_at: photoAt,
+          created_at: String(st.created_at),
+        });
+      }
     }
 
-    res.json({ students: rows });
+    const filtered = rawList.filter((r) => {
+      if (classId && Number.isInteger(classId) && r.current_class_id !== classId) {
+        return false;
+      }
+      if (status && ['ACTIVE', 'INACTIVE', 'ALUMNI'].includes(status) && r.status !== status) {
+        return false;
+      }
+      if (search) {
+        const hay = [
+          r.full_name,
+          r.admission_number,
+          r.username,
+          r.student_code,
+          r.guardian_name,
+          r.mother_name,
+          r.guardian_phone,
+          r.current_roll_number !== null ? String(r.current_roll_number) : '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+
+    filtered.sort((a, b) => {
+      if (a._class_order !== b._class_order) return a._class_order - b._class_order;
+      const secCmp = (a.section_name || '').localeCompare(b.section_name || '');
+      if (secCmp !== 0) return secCmp;
+      const rollA = a.current_roll_number ?? 999999;
+      const rollB = b.current_roll_number ?? 999999;
+      if (rollA !== rollB) return rollA - rollB;
+      return a.full_name.localeCompare(b.full_name);
+    });
+
+    const sanitized = filtered.map(({ _class_order: _ignored, ...rest }) => rest);
+    res.json({ students: sanitized });
   } catch (err) {
-    console.error('Students fetch error:', err);
-    res.status(500).json({ error: 'Failed to load students.' });
+    handleRouteError(res, err, 'Failed to load students.');
   }
 });
 
-adminPeopleRouter.get('/students/export/csv', (req, res) => {
+adminPeopleRouter.get('/students/export/csv', async (req, res) => {
   try {
-    const db = getDb();
+    const sb = getSupabase();
     const classId = req.query.classId ? Number(req.query.classId) : null;
-    const rows = db
-      .prepare(
-        `SELECT
-          st.student_code, st.full_name, st.admission_number,
-          c.name AS class_name, sec.name AS section_name, st.current_roll_number,
-          st.date_of_birth, st.gender, st.guardian_name, st.guardian_phone,
-          st.address, u.username, st.status
-         FROM students st
-         JOIN users u ON u.id = st.user_id
-         LEFT JOIN classes c ON c.id = st.current_class_id
-         LEFT JOIN sections sec ON sec.id = st.current_section_id
-         ${classId && Number.isInteger(classId) ? 'WHERE st.current_class_id = ?' : ''}
-         ORDER BY c.numeric_order ASC, sec.name ASC, st.current_roll_number ASC, st.full_name ASC`
-      )
-      .all(...(classId && Number.isInteger(classId) ? [classId] : [])) as Array<Record<string, unknown>>;
+
+    const [students, users, classes, sections] = await Promise.all([
+      fetchAllRows<Record<string, unknown>>((from, to) => {
+        let q = sb.from('students').select('*');
+        if (classId && Number.isInteger(classId)) {
+          q = q.eq('current_class_id', classId);
+        }
+        return q.range(from, to);
+      }),
+      fetchAllRows<{ id: number; username: string }>((from, to) =>
+        sb.from('users').select('id, username').range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string; numeric_order: number }>((from, to) =>
+        sb.from('classes').select('id, name, numeric_order').range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string }>((from, to) =>
+        sb.from('sections').select('id, name').range(from, to)
+      ),
+    ]);
+
+    const userMap = new Map(users.map((u) => [Number(u.id), u.username]));
+    const classMap = new Map(classes.map((c) => [Number(c.id), c]));
+    const sectionMap = new Map(sections.map((s) => [Number(s.id), s.name]));
+
+    const rows = students
+      .map((st) => {
+        const cls = st.current_class_id ? classMap.get(Number(st.current_class_id)) : undefined;
+        const secName = st.current_section_id ? sectionMap.get(Number(st.current_section_id)) ?? '' : '';
+        return {
+          student_code: st.student_code,
+          full_name: String(st.full_name),
+          admission_number: st.admission_number,
+          class_name: cls?.name ?? '',
+          section_name: secName,
+          current_roll_number: st.current_roll_number ?? '',
+          date_of_birth: st.date_of_birth ?? '',
+          gender: st.gender ?? '',
+          guardian_name: st.guardian_name ?? '',
+          guardian_phone: st.guardian_phone ?? '',
+          address: st.address ?? '',
+          username: userMap.get(Number(st.user_id)) ?? '',
+          status: st.status ?? '',
+          _class_order: cls?.numeric_order ?? 999,
+        };
+      })
+      .sort((a, b) => {
+        if (a._class_order !== b._class_order) return a._class_order - b._class_order;
+        const secCmp = a.section_name.localeCompare(b.section_name);
+        if (secCmp !== 0) return secCmp;
+        const rollA = Number(a.current_roll_number || 999999);
+        const rollB = Number(b.current_roll_number || 999999);
+        if (rollA !== rollB) return rollA - rollB;
+        return a.full_name.localeCompare(b.full_name);
+      });
 
     const headers = [
       'Student ID',
@@ -950,16 +1271,16 @@ adminPeopleRouter.get('/students/export/csv', (req, res) => {
           r.student_code,
           r.full_name,
           r.admission_number,
-          r.class_name ?? '',
-          r.section_name ?? '',
-          r.current_roll_number ?? '',
-          r.date_of_birth ?? '',
-          r.gender ?? '',
-          r.guardian_name ?? '',
-          r.guardian_phone ?? '',
-          r.address ?? '',
-          r.username ?? '',
-          r.status ?? '',
+          r.class_name,
+          r.section_name,
+          r.current_roll_number,
+          r.date_of_birth,
+          r.gender,
+          r.guardian_name,
+          r.guardian_phone,
+          r.address,
+          r.username,
+          r.status,
         ]
           .map(csvEscape)
           .join(',')
@@ -970,245 +1291,324 @@ adminPeopleRouter.get('/students/export/csv', (req, res) => {
     res.setHeader('Content-Disposition', 'attachment; filename="berma-students.csv"');
     res.send('\uFEFF' + lines.join('\r\n'));
   } catch (err) {
-    console.error('Student CSV export error:', err);
-    res.status(500).json({ error: 'Failed to export students CSV.' });
+    handleRouteError(res, err, 'Failed to export students CSV.');
   }
 });
 
-adminPeopleRouter.post('/students/import/csv', (req: AuthedRequest, res) => {
+adminPeopleRouter.post('/students/import/csv', async (req: AuthedRequest, res) => {
   const { csvText, academicSessionId } = req.body ?? {};
   if (typeof csvText !== 'string' || !csvText.trim()) {
     res.status(400).json({ error: 'CSV content is required.' });
     return;
   }
 
-  const targetSessionId = academicSessionId ? Number(academicSessionId) : getCurrentSessionId();
-  if (!targetSessionId) {
-    res.status(400).json({ error: 'Please create an Academic Session before importing students.' });
-    return;
-  }
-
-  const rows = parseCsvRows(csvText);
-  if (rows.length < 2) {
-    res.status(400).json({ error: 'CSV must contain a header row and at least one student row.' });
-    return;
-  }
-
-  const headers = rows[0].map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
-  const col = (...candidates: string[]): number => {
-    for (const c of candidates) {
-      const idx = headers.indexOf(c);
-      if (idx !== -1) return idx;
-    }
-    return -1;
-  };
-
-  const iName = col('fullname', 'studentname', 'name');
-  const iAdm = col('admissionnumber', 'admissionno', 'admno');
-  const iClass = col('class', 'classname', 'grade');
-  const iSec = col('section', 'sectionname');
-  const iRoll = col('rollnumber', 'rollno', 'roll');
-  const iDob = col('dateofbirth', 'dob');
-  const iGender = col('gender', 'sex');
-  const iGuard = col('parentguardianname', 'guardianname', 'parentname');
-  const iPhone = col('parentcontactnumber', 'guardianphone', 'phone', 'contact');
-  const iAddr = col('address');
-  const iUser = col('username', 'login');
-  const iPass = col('password', 'initialpassword');
-
-  if (iName === -1 || iAdm === -1 || iClass === -1 || iRoll === -1 || iUser === -1 || iPass === -1) {
-    res.status(400).json({
-      error:
-        'Missing required CSV columns. Required: Full Name, Admission Number, Class, Roll Number, Username, Password.',
-    });
-    return;
-  }
-
-  const db = getDb();
-  const studentRole = db.prepare(`SELECT id FROM roles WHERE code = 'STUDENT'`).get() as { id: number };
-  const classes = db.prepare(`SELECT id, name FROM classes`).all() as Array<{ id: number; name: string }>;
-  const classMap = new Map(classes.map((c) => [c.name.toLowerCase(), c.id]));
-
-  const imported: number[] = [];
-  const errors: Array<{ row: number; reason: string }> = [];
-
-  for (let r = 1; r < rows.length; r++) {
-    const vals = rows[r];
-    const lineNum = r + 1;
-    const fullName = (vals[iName] || '').trim();
-    const admissionNumber = (vals[iAdm] || '').trim();
-    const className = (vals[iClass] || '').trim();
-    const sectionName = iSec !== -1 ? (vals[iSec] || '').trim() : '';
-    const rollNum = Number(vals[iRoll]);
-    const username = (vals[iUser] || '').trim();
-    const password = (vals[iPass] || '').trim();
-
-    if (!fullName || !admissionNumber || !className || !username || !password) {
-      errors.push({ row: lineNum, reason: 'Missing required field(s).' });
-      continue;
-    }
-    const uErr = validateUsername(username);
-    if (uErr) {
-      errors.push({ row: lineNum, reason: uErr });
-      continue;
-    }
-    const pErr = validatePasswordStrength(password);
-    if (pErr) {
-      errors.push({ row: lineNum, reason: pErr });
-      continue;
-    }
-    if (!Number.isInteger(rollNum) || rollNum <= 0) {
-      errors.push({ row: lineNum, reason: 'Roll Number must be a positive integer.' });
-      continue;
-    }
-    const classId = classMap.get(className.toLowerCase());
-    if (!classId) {
-      errors.push({ row: lineNum, reason: `Class "${className}" does not exist. Create it first.` });
-      continue;
+  try {
+    const sb = getSupabase();
+    const targetSessionId = academicSessionId
+      ? Number(academicSessionId)
+      : await getCurrentSessionId();
+    if (!targetSessionId) {
+      res.status(400).json({ error: 'Please create an Academic Session before importing students.' });
+      return;
     }
 
-    let sectionId: number | null = null;
-    if (sectionName) {
-      const secRow = db
-        .prepare(`SELECT id FROM sections WHERE class_id = ? AND LOWER(name) = LOWER(?)`)
-        .get(classId, sectionName) as { id: number } | undefined;
-      if (!secRow) {
-        errors.push({ row: lineNum, reason: `Section "${sectionName}" not found in "${className}".` });
+    const rows = parseCsvRows(csvText);
+    if (rows.length < 2) {
+      res.status(400).json({ error: 'CSV must contain a header row and at least one student row.' });
+      return;
+    }
+
+    const headers = rows[0].map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
+    const col = (...candidates: string[]): number => {
+      for (const c of candidates) {
+        const idx = headers.indexOf(c);
+        if (idx !== -1) return idx;
+      }
+      return -1;
+    };
+
+    const iName = col('fullname', 'studentname', 'name');
+    const iAdm = col('admissionnumber', 'admissionno', 'admno');
+    const iClass = col('class', 'classname', 'grade');
+    const iSec = col('section', 'sectionname');
+    const iRoll = col('rollnumber', 'rollno', 'roll');
+    const iDob = col('dateofbirth', 'dob');
+    const iGender = col('gender', 'sex');
+    const iGuard = col('parentguardianname', 'guardianname', 'parentname');
+    const iPhone = col('parentcontactnumber', 'guardianphone', 'phone', 'contact');
+    const iAddr = col('address');
+    const iUser = col('username', 'login');
+    const iPass = col('password', 'initialpassword');
+
+    if (iName === -1 || iAdm === -1 || iClass === -1 || iRoll === -1 || iUser === -1 || iPass === -1) {
+      res.status(400).json({
+        error:
+          'Missing required CSV columns. Required: Full Name, Admission Number, Class, Roll Number, Username, Password.',
+      });
+      return;
+    }
+
+    const [{ data: studentRole }, classes, sections] = await Promise.all([
+      sb.from('roles').select('id').eq('code', 'STUDENT').single(),
+      fetchAllRows<{ id: number; name: string }>((from, to) =>
+        sb.from('classes').select('id, name').range(from, to)
+      ),
+      fetchAllRows<{ id: number; class_id: number; name: string }>((from, to) =>
+        sb.from('sections').select('id, class_id, name').range(from, to)
+      ),
+    ]);
+
+    if (!studentRole) {
+      res.status(500).json({ error: 'Student role missing in database.' });
+      return;
+    }
+
+    const classMap = new Map(classes.map((c) => [c.name.toLowerCase(), Number(c.id)]));
+    const imported: number[] = [];
+    const errors: Array<{ row: number; reason: string }> = [];
+
+    for (let r = 1; r < rows.length; r++) {
+      const vals = rows[r];
+      const lineNum = r + 1;
+      const fullName = (vals[iName] || '').trim();
+      const admissionNumber = (vals[iAdm] || '').trim();
+      const className = (vals[iClass] || '').trim();
+      const sectionName = iSec !== -1 ? (vals[iSec] || '').trim() : '';
+      const rollNum = Number(vals[iRoll]);
+      const username = (vals[iUser] || '').trim();
+      const password = (vals[iPass] || '').trim();
+
+      if (!fullName || !admissionNumber || !className || !username || !password) {
+        errors.push({ row: lineNum, reason: 'Missing required field(s).' });
         continue;
       }
-      sectionId = secRow.id;
-    }
+      const uErr = validateUsername(username);
+      if (uErr) {
+        errors.push({ row: lineNum, reason: uErr });
+        continue;
+      }
+      const pErr = validatePasswordStrength(password);
+      if (pErr) {
+        errors.push({ row: lineNum, reason: pErr });
+        continue;
+      }
+      if (!Number.isInteger(rollNum) || rollNum <= 0) {
+        errors.push({ row: lineNum, reason: 'Roll Number must be a positive integer.' });
+        continue;
+      }
+      const classId = classMap.get(className.toLowerCase());
+      if (!classId) {
+        errors.push({ row: lineNum, reason: `Class "${className}" does not exist. Create it first.` });
+        continue;
+      }
 
-    try {
-      const sid = runTransaction((tx) => {
-        const uInfo = tx
-          .prepare(
-            `INSERT INTO users (username, full_name, password_hash, role_id, is_active, must_change_password)
-             VALUES (?, ?, ?, ?, 1, 1)`
-          )
-          .run(username, fullName, hashPassword(password), studentRole.id);
-        const userId = Number(uInfo.lastInsertRowid);
-        const studentCode = nextCode('BRM-S', 'students', 'student_code');
-        const stInfo = tx
-          .prepare(
-            `INSERT INTO students (
-              student_code, user_id, full_name, admission_number,
-              current_class_id, current_section_id, current_roll_number,
-              date_of_birth, gender, guardian_name, guardian_phone, address, status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')`
-          )
-          .run(
-            studentCode,
-            userId,
-            fullName,
-            admissionNumber,
-            classId,
-            sectionId,
-            rollNum,
-            iDob !== -1 && vals[iDob] ? vals[iDob].trim() : null,
-            iGender !== -1 && vals[iGender] ? vals[iGender].trim() : null,
-            iGuard !== -1 && vals[iGuard] ? vals[iGuard].trim() : '',
-            iPhone !== -1 && vals[iPhone] ? vals[iPhone].trim() : '',
-            iAddr !== -1 && vals[iAddr] ? vals[iAddr].trim() : ''
-          );
-        const studentId = Number(stInfo.lastInsertRowid);
-        tx.prepare(
-          `INSERT INTO student_enrollments (
-            student_id, academic_session_id, class_id, section_id, roll_number, status
-          ) VALUES (?, ?, ?, ?, ?, 'ENROLLED')`
-        ).run(studentId, targetSessionId, classId, sectionId, rollNum);
-        return studentId;
-      });
-      imported.push(sid);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Database constraint error';
-      if (msg.includes('users.username')) {
-        errors.push({ row: lineNum, reason: `Username "${username}" already exists.` });
-      } else if (msg.includes('admission_number')) {
-        errors.push({ row: lineNum, reason: `Admission number "${admissionNumber}" already exists.` });
-      } else if (msg.includes('idx_enrollment_unique_roll')) {
-        errors.push({ row: lineNum, reason: `Roll number ${rollNum} is already assigned in ${className}.` });
-      } else {
-        errors.push({ row: lineNum, reason: 'Duplicate or invalid record.' });
+      let sectionId: number | null = null;
+      if (sectionName) {
+        const secRow = sections.find(
+          (s) => Number(s.class_id) === classId && s.name.toLowerCase() === sectionName.toLowerCase()
+        );
+        if (!secRow) {
+          errors.push({ row: lineNum, reason: `Section "${sectionName}" not found in "${className}".` });
+          continue;
+        }
+        sectionId = Number(secRow.id);
+      }
+
+      let createdUserId: number | null = null;
+      let createdStudentId: number | null = null;
+      try {
+        const { data: uData, error: uInsErr } = await sb
+          .from('users')
+          .insert({
+            username,
+            full_name: fullName,
+            password_hash: hashPassword(password),
+            role_id: studentRole.id,
+            is_active: 1,
+            must_change_password: 1,
+          })
+          .select('id')
+          .single();
+
+        if (uInsErr) throw uInsErr;
+        createdUserId = Number(uData.id);
+
+        const studentCode = await nextCode('BRM-S', 'students', 'student_code');
+        const { data: stData, error: stInsErr } = await sb
+          .from('students')
+          .insert({
+            student_code: studentCode,
+            user_id: createdUserId,
+            full_name: fullName,
+            admission_number: admissionNumber,
+            current_class_id: classId,
+            current_section_id: sectionId,
+            current_roll_number: rollNum,
+            date_of_birth: iDob !== -1 && vals[iDob] ? vals[iDob].trim() : null,
+            gender: iGender !== -1 && vals[iGender] ? vals[iGender].trim() : null,
+            guardian_name: iGuard !== -1 && vals[iGuard] ? vals[iGuard].trim() : '',
+            guardian_phone: iPhone !== -1 && vals[iPhone] ? vals[iPhone].trim() : '',
+            address: iAddr !== -1 && vals[iAddr] ? vals[iAddr].trim() : '',
+            status: 'ACTIVE',
+          })
+          .select('id')
+          .single();
+
+        if (stInsErr) throw stInsErr;
+        createdStudentId = Number(stData.id);
+
+        const { error: enrErr } = await sb.from('student_enrollments').insert({
+          student_id: createdStudentId,
+          academic_session_id: targetSessionId,
+          class_id: classId,
+          section_id: sectionId,
+          roll_number: rollNum,
+          status: 'ENROLLED',
+        });
+
+        if (enrErr) throw enrErr;
+        imported.push(createdStudentId);
+      } catch (err: unknown) {
+        if (createdStudentId) {
+          await sb.from('students').delete().eq('id', createdStudentId);
+        }
+        if (createdUserId) {
+          await sb.from('users').delete().eq('id', createdUserId);
+        }
+        const errStr = pgErrorText(err);
+        if (errStr.includes('idx_users_username_lower') || errStr.includes('username')) {
+          errors.push({ row: lineNum, reason: `Username "${username}" already exists.` });
+        } else if (errStr.includes('idx_students_adm_lower') || errStr.includes('admission_number')) {
+          errors.push({ row: lineNum, reason: `Admission number "${admissionNumber}" already exists.` });
+        } else if (errStr.includes('idx_enrollment_unique_roll')) {
+          errors.push({ row: lineNum, reason: `Roll number ${rollNum} is already assigned in ${className}.` });
+        } else {
+          errors.push({ row: lineNum, reason: 'Duplicate or invalid record.' });
+        }
       }
     }
+
+    await logActivity({
+      actorUserId: req.auth!.userId,
+      actorUsername: req.auth!.username,
+      actorRole: req.auth!.role,
+      action: 'IMPORT_STUDENTS_CSV',
+      entityType: 'student',
+      summary: `Imported ${imported.length} student(s) via CSV (${errors.length} skipped).`,
+      details: { importedCount: imported.length, errorCount: errors.length },
+      ipAddress: getClientIp(req),
+    });
+
+    res.json({ importedCount: imported.length, errors });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to import students from CSV.');
   }
-
-  logActivity({
-    actorUserId: req.auth!.userId,
-    actorUsername: req.auth!.username,
-    actorRole: req.auth!.role,
-    action: 'IMPORT_STUDENTS_CSV',
-    entityType: 'student',
-    summary: `Imported ${imported.length} student(s) via CSV (${errors.length} skipped).`,
-    details: { importedCount: imported.length, errorCount: errors.length },
-    ipAddress: getClientIp(req),
-  });
-
-  res.json({ importedCount: imported.length, errors });
 });
 
-adminPeopleRouter.get('/students/:id', (req, res) => {
+adminPeopleRouter.get('/students/:id', async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid student ID.' });
     return;
   }
   try {
-    const db = getDb();
-    const student = db
-      .prepare(
-        `SELECT
-          st.*, c.name AS class_name, sec.name AS section_name,
-          u.username, u.is_active AS account_active, u.last_login_at,
-          CASE WHEN sp.id IS NOT NULL THEN 1 ELSE 0 END AS has_photo,
-          sp.uploaded_at AS photo_updated_at
-         FROM students st
-         JOIN users u ON u.id = st.user_id
-         LEFT JOIN classes c ON c.id = st.current_class_id
-         LEFT JOIN sections sec ON sec.id = st.current_section_id
-         LEFT JOIN student_photographs sp ON sp.student_id = st.id
-         WHERE st.id = ?`
-      )
-      .get(id);
-
-    if (!student) {
+    const sb = getSupabase();
+    const { data: st, error: stErr } = await sb
+      .from('students')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+    if (stErr) throw new SupabaseQueryError(stErr.message, stErr.code);
+    if (!st) {
       res.status(404).json({ error: 'Student not found.' });
       return;
     }
 
-    const enrollments = db
-      .prepare(
-        `SELECT se.*, acs.name AS session_name, c.name AS class_name, sec.name AS section_name
-         FROM student_enrollments se
-         JOIN academic_sessions acs ON acs.id = se.academic_session_id
-         JOIN classes c ON c.id = se.class_id
-         LEFT JOIN sections sec ON sec.id = se.section_id
-         WHERE se.student_id = ?
-         ORDER BY se.id DESC`
-      )
-      .all(id);
+    const [
+      { data: userRow },
+      { data: photoRow },
+      classes,
+      sections,
+      sessions,
+      enrollRes,
+      resRes,
+      exams,
+    ] = await Promise.all([
+      sb
+        .from('users')
+        .select('username, is_active, last_login_at')
+        .eq('id', Number(st.user_id))
+        .maybeSingle(),
+      sb
+        .from('student_photographs')
+        .select('id, uploaded_at')
+        .eq('student_id', id)
+        .maybeSingle(),
+      fetchAllRows<{ id: number; name: string }>((from, to) =>
+        sb.from('classes').select('id, name').range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string }>((from, to) =>
+        sb.from('sections').select('id, name').range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string }>((from, to) =>
+        sb.from('academic_sessions').select('id, name').range(from, to)
+      ),
+      sb
+        .from('student_enrollments')
+        .select('*')
+        .eq('student_id', id)
+        .order('id', { ascending: false }),
+      sb
+        .from('results')
+        .select('*')
+        .eq('student_id', id)
+        .order('id', { ascending: false }),
+      fetchAllRows<{ id: number; name: string; exam_type: string }>((from, to) =>
+        sb.from('examinations').select('id, name, exam_type').range(from, to)
+      ),
+    ]);
 
-    const results = db
-      .prepare(
-        `SELECT r.*, e.name AS examination_name, e.exam_type, acs.name AS session_name, c.name AS class_name
-         FROM results r
-         JOIN examinations e ON e.id = r.examination_id
-         JOIN academic_sessions acs ON acs.id = r.academic_session_id
-         JOIN classes c ON c.id = r.class_id
-         WHERE r.student_id = ?
-         ORDER BY r.id DESC`
-      )
-      .all(id);
+    const classMap = new Map(classes.map((c) => [Number(c.id), c.name]));
+    const secMap = new Map(sections.map((s) => [Number(s.id), s.name]));
+    const sessMap = new Map(sessions.map((s) => [Number(s.id), s.name]));
+    const examMap = new Map(exams.map((e) => [Number(e.id), e]));
+
+    const student = {
+      ...st,
+      class_name: st.current_class_id ? classMap.get(Number(st.current_class_id)) ?? null : null,
+      section_name: st.current_section_id ? secMap.get(Number(st.current_section_id)) ?? null : null,
+      username: userRow?.username ?? '',
+      account_active: userRow?.is_active ?? 0,
+      last_login_at: userRow?.last_login_at ?? null,
+      has_photo: photoRow ? 1 : 0,
+      photo_updated_at: photoRow?.uploaded_at ?? null,
+    };
+
+    const enrollments = (enrollRes.data ?? []).map((se) => ({
+      ...se,
+      session_name: sessMap.get(Number(se.academic_session_id)) ?? '',
+      class_name: classMap.get(Number(se.class_id)) ?? '',
+      section_name: se.section_id ? secMap.get(Number(se.section_id)) ?? null : null,
+    }));
+
+    const results = (resRes.data ?? []).map((r) => {
+      const ex = examMap.get(Number(r.examination_id));
+      return {
+        ...r,
+        examination_name: ex?.name ?? '',
+        exam_type: ex?.exam_type ?? '',
+        session_name: sessMap.get(Number(r.academic_session_id)) ?? '',
+        class_name: classMap.get(Number(r.class_id)) ?? '',
+      };
+    });
 
     res.json({ student, enrollments, results });
   } catch (err) {
-    console.error('Student detail error:', err);
-    res.status(500).json({ error: 'Failed to load student details.' });
+    handleRouteError(res, err, 'Failed to load student details.');
   }
 });
 
-adminPeopleRouter.post('/students', (req: AuthedRequest, res) => {
+adminPeopleRouter.post('/students', async (req: AuthedRequest, res) => {
   const {
     fullName,
     admissionNumber,
@@ -1236,8 +1636,8 @@ adminPeopleRouter.post('/students', (req: AuthedRequest, res) => {
     typeof username === 'string' && username.trim()
       ? username.trim()
       : admSlug
-      ? `kgn${admSlug}`
-      : '';
+        ? `kgn${admSlug}`
+        : '';
   const cleanPass =
     typeof password === 'string' && password.length > 0 ? password : cleanUser;
   const cid = Number(classId);
@@ -1246,7 +1646,6 @@ adminPeopleRouter.post('/students', (req: AuthedRequest, res) => {
     rollNumber !== undefined && rollNumber !== null && String(rollNumber).trim() !== ''
       ? Number(rollNumber)
       : null;
-  const sessId = academicSessionId ? Number(academicSessionId) : getCurrentSessionId();
 
   if (cleanName.length < 2 || cleanName.length > 120) {
     res.status(400).json({ error: 'Student full name is required (2–120 characters).' });
@@ -1264,10 +1663,6 @@ adminPeopleRouter.post('/students', (req: AuthedRequest, res) => {
     res.status(400).json({ error: 'Roll number must be a positive whole number.' });
     return;
   }
-  if (!sessId) {
-    res.status(400).json({ error: 'Please create an Academic Session first.' });
-    return;
-  }
   const uErr = validateUsername(cleanUser);
   if (uErr) {
     res.status(400).json({ error: uErr });
@@ -1279,143 +1674,176 @@ adminPeopleRouter.post('/students', (req: AuthedRequest, res) => {
   }
 
   let savedPhoto: { filename: string; mimeType: string; fileSize: number } | null = null;
-  if (typeof photoDataUrl === 'string' && photoDataUrl.trim()) {
-    try {
-      savedPhoto = saveBase64Image('students', photoDataUrl.trim());
-    } catch (err: unknown) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid photograph.' });
-      return;
-    }
-  }
+  let createdUserId: number | null = null;
+  let createdStudentId: number | null = null;
 
   try {
-    const created = runTransaction((db) => {
-      if (sid !== null) {
-        const secCheck = db
-          .prepare(`SELECT 1 FROM sections WHERE id = ? AND class_id = ?`)
-          .get(sid, cid);
-        if (!secCheck) {
-          throw new Error('SECTION_MISMATCH');
-        }
+    const sb = getSupabase();
+    const sessId = academicSessionId ? Number(academicSessionId) : await getCurrentSessionId();
+    if (!sessId) {
+      res.status(400).json({ error: 'Please create an Academic Session first.' });
+      return;
+    }
+
+    if (sid !== null) {
+      const { data: secCheck, error: secErr } = await sb
+        .from('sections')
+        .select('id')
+        .eq('id', sid)
+        .eq('class_id', cid)
+        .maybeSingle();
+      if (secErr) throw new SupabaseQueryError(secErr.message, secErr.code);
+      if (!secCheck) {
+        res.status(400).json({ error: 'Selected section does not belong to the chosen class.' });
+        return;
       }
+    }
 
-      let roll = parsedRoll;
-      if (roll === null) {
-        const maxRow = (
-          sid !== null
-            ? db
-                .prepare(
-                  `SELECT MAX(roll_number) AS maxRoll FROM student_enrollments
-                   WHERE academic_session_id = ? AND class_id = ? AND section_id = ?`
-                )
-                .get(sessId, cid, sid)
-            : db
-                .prepare(
-                  `SELECT MAX(roll_number) AS maxRoll FROM student_enrollments
-                   WHERE academic_session_id = ? AND class_id = ? AND section_id IS NULL`
-                )
-                .get(sessId, cid)
-        ) as { maxRoll: number | null };
-        roll = (maxRow?.maxRoll ?? 0) + 1;
+    if (typeof photoDataUrl === 'string' && photoDataUrl.trim()) {
+      try {
+        savedPhoto = await saveBase64Image('students', photoDataUrl.trim());
+      } catch (err: unknown) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid photograph.' });
+        return;
       }
+    }
 
-      const roleRow = db.prepare(`SELECT id FROM roles WHERE code = 'STUDENT'`).get() as { id: number };
-      const uInfo = db
-        .prepare(
-          `INSERT INTO users (username, full_name, password_hash, role_id, is_active, must_change_password)
-           VALUES (?, ?, ?, ?, 1, 0)`
-        )
-        .run(cleanUser, cleanName, hashPassword(cleanPass), roleRow.id);
-      const userId = Number(uInfo.lastInsertRowid);
-      const studentCode = nextCode('KGN-S', 'students', 'student_code');
+    let roll = parsedRoll;
+    if (roll === null) {
+      let q = sb
+        .from('student_enrollments')
+        .select('roll_number')
+        .eq('academic_session_id', sessId)
+        .eq('class_id', cid);
+      q = sid !== null ? q.eq('section_id', sid) : q.is('section_id', null);
+      const { data: maxRows, error: maxErr } = await q
+        .order('roll_number', { ascending: false })
+        .limit(1);
+      if (maxErr) throw new SupabaseQueryError(maxErr.message, maxErr.code);
+      roll = (maxRows?.[0]?.roll_number ? Number(maxRows[0].roll_number) : 0) + 1;
+    }
 
-      const stInfo = db
-        .prepare(
-          `INSERT INTO students (
-            student_code, user_id, full_name, admission_number,
-            current_class_id, current_section_id, current_roll_number,
-            date_of_birth, gender, guardian_name, mother_name, guardian_phone,
-            previous_school, admission_date, address, status
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')`
-        )
-        .run(
-          studentCode,
-          userId,
-          cleanName,
-          cleanAdm,
-          cid,
-          sid,
-          roll,
-          typeof dateOfBirth === 'string' && dateOfBirth.trim() ? dateOfBirth.trim() : null,
-          typeof gender === 'string' && gender.trim() ? gender.trim() : null,
-          typeof guardianName === 'string' ? guardianName.trim().slice(0, 120) : '',
-          typeof motherName === 'string' ? motherName.trim().slice(0, 120) : '',
-          typeof guardianPhone === 'string' ? guardianPhone.trim().slice(0, 40) : '',
-          typeof previousSchool === 'string' ? previousSchool.trim().slice(0, 160) : '',
-          typeof admissionDate === 'string' && admissionDate.trim() ? admissionDate.trim() : null,
-          typeof address === 'string' ? address.trim().slice(0, 300) : ''
-        );
-      const studentId = Number(stInfo.lastInsertRowid);
+    const { data: roleRow, error: roleErr } = await sb
+      .from('roles')
+      .select('id')
+      .eq('code', 'STUDENT')
+      .single();
+    if (roleErr || !roleRow) throw new SupabaseQueryError(roleErr?.message || 'Student role missing.');
 
-      db.prepare(
-        `INSERT INTO student_enrollments (
-          student_id, academic_session_id, class_id, section_id, roll_number, status
-        ) VALUES (?, ?, ?, ?, ?, 'ENROLLED')`
-      ).run(studentId, sessId, cid, sid, roll);
+    const { data: userRow, error: uInsErr } = await sb
+      .from('users')
+      .insert({
+        username: cleanUser,
+        full_name: cleanName,
+        password_hash: hashPassword(cleanPass),
+        role_id: roleRow.id,
+        is_active: 1,
+        must_change_password: 0,
+      })
+      .select('id')
+      .single();
 
-      if (savedPhoto) {
-        db.prepare(
-          `INSERT INTO student_photographs (student_id, storage_filename, mime_type, file_size, uploaded_by)
-           VALUES (?, ?, ?, ?, ?)`
-        ).run(studentId, savedPhoto.filename, savedPhoto.mimeType, savedPhoto.fileSize, req.auth!.userId);
-      }
+    if (uInsErr) throw uInsErr;
+    createdUserId = Number(userRow.id);
 
-      return { id: studentId, rollNumber: roll, username: cleanUser, studentCode };
+    const studentCode = await nextCode('KGN-S', 'students', 'student_code');
+    const { data: stRow, error: stInsErr } = await sb
+      .from('students')
+      .insert({
+        student_code: studentCode,
+        user_id: createdUserId,
+        full_name: cleanName,
+        admission_number: cleanAdm,
+        current_class_id: cid,
+        current_section_id: sid,
+        current_roll_number: roll,
+        date_of_birth: typeof dateOfBirth === 'string' && dateOfBirth.trim() ? dateOfBirth.trim() : null,
+        gender: typeof gender === 'string' && gender.trim() ? gender.trim() : null,
+        guardian_name: typeof guardianName === 'string' ? guardianName.trim().slice(0, 120) : '',
+        mother_name: typeof motherName === 'string' ? motherName.trim().slice(0, 120) : '',
+        guardian_phone: typeof guardianPhone === 'string' ? guardianPhone.trim().slice(0, 40) : '',
+        previous_school: typeof previousSchool === 'string' ? previousSchool.trim().slice(0, 160) : '',
+        admission_date: typeof admissionDate === 'string' && admissionDate.trim() ? admissionDate.trim() : null,
+        address: typeof address === 'string' ? address.trim().slice(0, 300) : '',
+        status: 'ACTIVE',
+      })
+      .select('id')
+      .single();
+
+    if (stInsErr) throw stInsErr;
+    createdStudentId = Number(stRow.id);
+
+    const { error: enrErr } = await sb.from('student_enrollments').insert({
+      student_id: createdStudentId,
+      academic_session_id: sessId,
+      class_id: cid,
+      section_id: sid,
+      roll_number: roll,
+      status: 'ENROLLED',
     });
-    const createdId = created.id;
+    if (enrErr) throw enrErr;
 
-    logActivity({
+    if (savedPhoto) {
+      const { error: photoErr } = await sb.from('student_photographs').insert({
+        student_id: createdStudentId,
+        storage_filename: savedPhoto.filename,
+        mime_type: savedPhoto.mimeType,
+        file_size: savedPhoto.fileSize,
+        uploaded_by: req.auth!.userId,
+      });
+      if (photoErr) throw photoErr;
+    }
+
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
       action: 'CREATE_STUDENT',
       entityType: 'student',
-      entityId: createdId,
+      entityId: createdStudentId,
       summary: `Added student "${cleanName}" (Admission: ${cleanAdm}).`,
       ipAddress: getClientIp(req),
     });
 
     res.status(201).json({
-      id: createdId,
-      rollNumber: created.rollNumber,
-      username: created.username,
-      studentCode: created.studentCode,
+      id: createdStudentId,
+      rollNumber: roll,
+      username: cleanUser,
+      studentCode,
     });
   } catch (err: unknown) {
-    if (savedPhoto) deleteMediaFile('students', savedPhoto.filename);
-    const msg = err instanceof Error ? err.message : '';
-    if (msg === 'SECTION_MISMATCH') {
-      res.status(400).json({ error: 'Selected section does not belong to the chosen class.' });
-      return;
+    const sb = getSupabase();
+    if (createdStudentId) {
+      await sb.from('student_enrollments').delete().eq('student_id', createdStudentId);
+      await sb.from('students').delete().eq('id', createdStudentId);
     }
-    if (msg.includes('users.username')) {
-      res.status(409).json({ error: 'Username is already taken.' });
-      return;
+    if (createdUserId) {
+      await sb.from('users').delete().eq('id', createdUserId);
     }
-    if (msg.includes('admission_number')) {
-      res.status(409).json({ error: 'Admission number already exists.' });
-      return;
+    if (savedPhoto) await deleteMediaFile('students', savedPhoto.filename);
+
+    const errStr = pgErrorText(err);
+    if (isPgUniqueError(err)) {
+      if (errStr.includes('idx_users_username_lower') || errStr.includes('username')) {
+        res.status(409).json({ error: 'Username is already taken.' });
+        return;
+      }
+      if (errStr.includes('idx_students_adm_lower') || errStr.includes('admission_number')) {
+        res.status(409).json({ error: 'Admission number already exists.' });
+        return;
+      }
+      if (errStr.includes('idx_enrollment_unique_roll')) {
+        res.status(409).json({
+          error: 'This roll number is already assigned in the selected class/section for this academic session.',
+        });
+        return;
+      }
     }
-    if (msg.includes('idx_enrollment_unique_roll')) {
-      res.status(409).json({ error: 'This roll number is already assigned in the selected class/section for this academic session.' });
-      return;
-    }
-    console.error('Student create error:', err);
-    res.status(500).json({ error: 'Failed to create student.' });
+    handleRouteError(res, err, 'Failed to create student.');
   }
 });
 
-adminPeopleRouter.put('/students/:id', (req: AuthedRequest, res) => {
+adminPeopleRouter.put('/students/:id', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid student ID.' });
@@ -1441,149 +1869,212 @@ adminPeopleRouter.put('/students/:id', (req: AuthedRequest, res) => {
   } = req.body ?? {};
 
   try {
-    const updated = runTransaction((db) => {
-      const existing = db
-        .prepare(`SELECT * FROM students WHERE id = ?`)
-        .get(id) as Record<string, unknown> | undefined;
-      if (!existing) return null;
-
-      const cleanName = typeof fullName === 'string' && fullName.trim() ? fullName.trim() : String(existing.full_name);
-      const cleanAdm =
-        typeof admissionNumber === 'string' && admissionNumber.trim()
-          ? admissionNumber.trim()
-          : String(existing.admission_number);
-      const nextClassId = classId !== undefined ? Number(classId) : Number(existing.current_class_id);
-      const nextSectionId =
-        sectionId !== undefined ? (sectionId ? Number(sectionId) : null) : (existing.current_section_id as number | null);
-      const nextRoll =
-        rollNumber !== undefined ? Number(rollNumber) : Number(existing.current_roll_number);
-      const nextStatus =
-        typeof status === 'string' && ['ACTIVE', 'INACTIVE', 'ALUMNI'].includes(status)
-          ? status
-          : String(existing.status);
-
-      if (nextSectionId !== null) {
-        const secCheck = db
-          .prepare(`SELECT 1 FROM sections WHERE id = ? AND class_id = ?`)
-          .get(nextSectionId, nextClassId);
-        if (!secCheck) throw new Error('SECTION_MISMATCH');
-      }
-
-      if (typeof username === 'string' && username.trim()) {
-        const uErr = validateUsername(username.trim());
-        if (uErr) throw new Error(`VALIDATION:${uErr}`);
-        db.prepare(`UPDATE users SET username = ?, full_name = ?, is_active = ?, updated_at = ? WHERE id = ?`).run(
-          username.trim(),
-          cleanName,
-          nextStatus === 'ACTIVE' ? 1 : 0,
-          new Date().toISOString(),
-          existing.user_id as number
-        );
-      } else {
-        db.prepare(`UPDATE users SET full_name = ?, is_active = ?, updated_at = ? WHERE id = ?`).run(
-          cleanName,
-          nextStatus === 'ACTIVE' ? 1 : 0,
-          new Date().toISOString(),
-          existing.user_id as number
-        );
-      }
-
-      if (nextStatus !== 'ACTIVE') {
-        revokeUserSessions(existing.user_id as number);
-      }
-
-      db.prepare(
-        `UPDATE students SET
-          full_name = ?, admission_number = ?, current_class_id = ?, current_section_id = ?,
-          current_roll_number = ?, date_of_birth = ?, gender = ?, guardian_name = ?,
-          mother_name = ?, guardian_phone = ?, previous_school = ?, admission_date = ?,
-          address = ?, status = ?, updated_at = ?
-         WHERE id = ?`
-      ).run(
-        cleanName,
-        cleanAdm,
-        nextClassId,
-        nextSectionId,
-        nextRoll,
-        dateOfBirth !== undefined ? (dateOfBirth ? String(dateOfBirth).trim() : null) : (existing.date_of_birth as string | null),
-        gender !== undefined ? (gender ? String(gender).trim() : null) : (existing.gender as string | null),
-        guardianName !== undefined ? String(guardianName).trim().slice(0, 120) : String(existing.guardian_name ?? ''),
-        motherName !== undefined ? String(motherName).trim().slice(0, 120) : String(existing.mother_name ?? ''),
-        guardianPhone !== undefined ? String(guardianPhone).trim().slice(0, 40) : String(existing.guardian_phone ?? ''),
-        previousSchool !== undefined ? String(previousSchool).trim().slice(0, 160) : String(existing.previous_school ?? ''),
-        admissionDate !== undefined ? (admissionDate ? String(admissionDate).trim() : null) : (existing.admission_date as string | null),
-        address !== undefined ? String(address).trim().slice(0, 300) : String(existing.address ?? ''),
-        nextStatus,
-        new Date().toISOString(),
-        id
-      );
-
-      // Update ONLY the current academic session enrollment (never overwrite locked historical sessions)
-      const currentSessId = getCurrentSessionId();
-      if (currentSessId && Number.isInteger(nextClassId) && Number.isInteger(nextRoll) && nextRoll > 0) {
-        const curEnroll = db
-          .prepare(`SELECT id FROM student_enrollments WHERE student_id = ? AND academic_session_id = ?`)
-          .get(id, currentSessId) as { id: number } | undefined;
-        if (curEnroll) {
-          db.prepare(
-            `UPDATE student_enrollments SET class_id = ?, section_id = ?, roll_number = ? WHERE id = ?`
-          ).run(nextClassId, nextSectionId, nextRoll, curEnroll.id);
-        } else {
-          db.prepare(
-            `INSERT INTO student_enrollments (student_id, academic_session_id, class_id, section_id, roll_number, status)
-             VALUES (?, ?, ?, ?, ?, 'ENROLLED')`
-          ).run(id, currentSessId, nextClassId, nextSectionId, nextRoll);
-        }
-      }
-
-      return cleanName;
-    });
-
-    if (!updated) {
+    const sb = getSupabase();
+    const { data: existing, error: exErr } = await sb
+      .from('students')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+    if (exErr) throw new SupabaseQueryError(exErr.message, exErr.code);
+    if (!existing) {
       res.status(404).json({ error: 'Student not found.' });
       return;
     }
 
-    logActivity({
+    const cleanName =
+      typeof fullName === 'string' && fullName.trim() ? fullName.trim() : String(existing.full_name);
+    const cleanAdm =
+      typeof admissionNumber === 'string' && admissionNumber.trim()
+        ? admissionNumber.trim()
+        : String(existing.admission_number);
+    const nextClassId = classId !== undefined ? Number(classId) : Number(existing.current_class_id);
+    const nextSectionId =
+      sectionId !== undefined
+        ? sectionId
+          ? Number(sectionId)
+          : null
+        : (existing.current_section_id as number | null);
+    const nextRoll =
+      rollNumber !== undefined ? Number(rollNumber) : Number(existing.current_roll_number);
+    const nextStatus =
+      typeof status === 'string' && ['ACTIVE', 'INACTIVE', 'ALUMNI'].includes(status)
+        ? status
+        : String(existing.status);
+
+    if (nextSectionId !== null) {
+      const { data: secCheck, error: secErr } = await sb
+        .from('sections')
+        .select('id')
+        .eq('id', nextSectionId)
+        .eq('class_id', nextClassId)
+        .maybeSingle();
+      if (secErr) throw new SupabaseQueryError(secErr.message, secErr.code);
+      if (!secCheck) {
+        res.status(400).json({ error: 'Selected section does not belong to the chosen class.' });
+        return;
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const userId = Number(existing.user_id);
+
+    if (typeof username === 'string' && username.trim()) {
+      const uErr = validateUsername(username.trim());
+      if (uErr) {
+        res.status(400).json({ error: uErr });
+        return;
+      }
+      const { error: uUpdErr } = await sb
+        .from('users')
+        .update({
+          username: username.trim(),
+          full_name: cleanName,
+          is_active: nextStatus === 'ACTIVE' ? 1 : 0,
+          updated_at: nowIso,
+        })
+        .eq('id', userId);
+      if (uUpdErr) {
+        if (isPgUniqueError(uUpdErr)) {
+          res.status(409).json({ error: 'Username is already in use.' });
+          return;
+        }
+        throw new SupabaseQueryError(uUpdErr.message, uUpdErr.code);
+      }
+    } else {
+      const { error: uUpdErr } = await sb
+        .from('users')
+        .update({
+          full_name: cleanName,
+          is_active: nextStatus === 'ACTIVE' ? 1 : 0,
+          updated_at: nowIso,
+        })
+        .eq('id', userId);
+      if (uUpdErr) throw new SupabaseQueryError(uUpdErr.message, uUpdErr.code);
+    }
+
+    if (nextStatus !== 'ACTIVE') {
+      await revokeUserSessions(userId);
+    }
+
+    const { error: stUpdErr } = await sb
+      .from('students')
+      .update({
+        full_name: cleanName,
+        admission_number: cleanAdm,
+        current_class_id: nextClassId,
+        current_section_id: nextSectionId,
+        current_roll_number: nextRoll,
+        date_of_birth:
+          dateOfBirth !== undefined
+            ? dateOfBirth
+              ? String(dateOfBirth).trim()
+              : null
+            : existing.date_of_birth,
+        gender: gender !== undefined ? (gender ? String(gender).trim() : null) : existing.gender,
+        guardian_name:
+          guardianName !== undefined
+            ? String(guardianName).trim().slice(0, 120)
+            : String(existing.guardian_name ?? ''),
+        mother_name:
+          motherName !== undefined
+            ? String(motherName).trim().slice(0, 120)
+            : String(existing.mother_name ?? ''),
+        guardian_phone:
+          guardianPhone !== undefined
+            ? String(guardianPhone).trim().slice(0, 40)
+            : String(existing.guardian_phone ?? ''),
+        previous_school:
+          previousSchool !== undefined
+            ? String(previousSchool).trim().slice(0, 160)
+            : String(existing.previous_school ?? ''),
+        admission_date:
+          admissionDate !== undefined
+            ? admissionDate
+              ? String(admissionDate).trim()
+              : null
+            : existing.admission_date,
+        address:
+          address !== undefined ? String(address).trim().slice(0, 300) : String(existing.address ?? ''),
+        status: nextStatus,
+        updated_at: nowIso,
+      })
+      .eq('id', id);
+
+    if (stUpdErr) {
+      if (isPgUniqueError(stUpdErr)) {
+        res.status(409).json({ error: 'Admission number is already in use.' });
+        return;
+      }
+      throw new SupabaseQueryError(stUpdErr.message, stUpdErr.code);
+    }
+
+    // Update ONLY the current academic session enrollment (never overwrite locked historical sessions)
+    const currentSessId = await getCurrentSessionId();
+    if (currentSessId && Number.isInteger(nextClassId) && Number.isInteger(nextRoll) && nextRoll > 0) {
+      const { data: curEnroll } = await sb
+        .from('student_enrollments')
+        .select('id')
+        .eq('student_id', id)
+        .eq('academic_session_id', currentSessId)
+        .maybeSingle();
+
+      if (curEnroll) {
+        const { error: eUpdErr } = await sb
+          .from('student_enrollments')
+          .update({
+            class_id: nextClassId,
+            section_id: nextSectionId,
+            roll_number: nextRoll,
+          })
+          .eq('id', curEnroll.id);
+        if (eUpdErr) {
+          if (isPgUniqueError(eUpdErr)) {
+            res.status(409).json({
+              error: 'Roll number is already taken in this class/section for the current session.',
+            });
+            return;
+          }
+          throw new SupabaseQueryError(eUpdErr.message, eUpdErr.code);
+        }
+      } else {
+        const { error: eInsErr } = await sb.from('student_enrollments').insert({
+          student_id: id,
+          academic_session_id: currentSessId,
+          class_id: nextClassId,
+          section_id: nextSectionId,
+          roll_number: nextRoll,
+          status: 'ENROLLED',
+        });
+        if (eInsErr) {
+          if (isPgUniqueError(eInsErr)) {
+            res.status(409).json({
+              error: 'Roll number is already taken in this class/section for the current session.',
+            });
+            return;
+          }
+          throw new SupabaseQueryError(eInsErr.message, eInsErr.code);
+        }
+      }
+    }
+
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
       action: 'UPDATE_STUDENT',
       entityType: 'student',
       entityId: id,
-      summary: `Updated student "${updated}".`,
+      summary: `Updated student "${cleanName}".`,
       ipAddress: getClientIp(req),
     });
 
     res.json({ ok: true });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '';
-    if (msg.startsWith('VALIDATION:')) {
-      res.status(400).json({ error: msg.slice(11) });
-      return;
-    }
-    if (msg === 'SECTION_MISMATCH') {
-      res.status(400).json({ error: 'Selected section does not belong to the chosen class.' });
-      return;
-    }
-    if (msg.includes('users.username')) {
-      res.status(409).json({ error: 'Username is already in use.' });
-      return;
-    }
-    if (msg.includes('admission_number')) {
-      res.status(409).json({ error: 'Admission number is already in use.' });
-      return;
-    }
-    if (msg.includes('idx_enrollment_unique_roll')) {
-      res.status(409).json({ error: 'Roll number is already taken in this class/section for the current session.' });
-      return;
-    }
-    console.error('Student update error:', err);
-    res.status(500).json({ error: 'Failed to update student.' });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to update student.');
   }
 });
 
-adminPeopleRouter.post('/students/:id/status', (req: AuthedRequest, res) => {
+adminPeopleRouter.post('/students/:id/status', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   const { status } = req.body ?? {};
   if (!Number.isInteger(id) || id <= 0 || !['ACTIVE', 'INACTIVE', 'ALUMNI'].includes(status)) {
@@ -1591,27 +2082,30 @@ adminPeopleRouter.post('/students/:id/status', (req: AuthedRequest, res) => {
     return;
   }
   try {
-    const db = getDb();
-    const st = db.prepare(`SELECT user_id, full_name FROM students WHERE id = ?`).get(id) as
-      | { user_id: number; full_name: string }
-      | undefined;
+    const sb = getSupabase();
+    const { data: st, error: stErr } = await sb
+      .from('students')
+      .select('user_id, full_name')
+      .eq('id', id)
+      .maybeSingle();
+    if (stErr) throw new SupabaseQueryError(stErr.message, stErr.code);
     if (!st) {
       res.status(404).json({ error: 'Student not found.' });
       return;
     }
-    db.prepare(`UPDATE students SET status = ?, updated_at = ? WHERE id = ?`).run(
-      status,
-      new Date().toISOString(),
-      id
-    );
-    db.prepare(`UPDATE users SET is_active = ?, updated_at = ? WHERE id = ?`).run(
-      status === 'ACTIVE' ? 1 : 0,
-      new Date().toISOString(),
-      st.user_id
-    );
-    if (status !== 'ACTIVE') revokeUserSessions(st.user_id);
 
-    logActivity({
+    const nowIso = new Date().toISOString();
+    await sb.from('students').update({ status, updated_at: nowIso }).eq('id', id);
+    await sb
+      .from('users')
+      .update({ is_active: status === 'ACTIVE' ? 1 : 0, updated_at: nowIso })
+      .eq('id', st.user_id);
+
+    if (status !== 'ACTIVE') {
+      await revokeUserSessions(Number(st.user_id));
+    }
+
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
@@ -1624,56 +2118,63 @@ adminPeopleRouter.post('/students/:id/status', (req: AuthedRequest, res) => {
 
     res.json({ ok: true });
   } catch (err) {
-    console.error('Student status error:', err);
-    res.status(500).json({ error: 'Failed to update student status.' });
+    handleRouteError(res, err, 'Failed to update student status.');
   }
 });
 
-adminPeopleRouter.post('/students/:id/photo', (req: AuthedRequest, res) => {
+adminPeopleRouter.post('/students/:id/photo', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   const { photoDataUrl } = req.body ?? {};
   if (!Number.isInteger(id) || id <= 0 || typeof photoDataUrl !== 'string') {
     res.status(400).json({ error: 'Valid student ID and image data are required.' });
     return;
   }
-  const db = getDb();
-  const st = db.prepare(`SELECT id, full_name FROM students WHERE id = ?`).get(id) as
-    | { id: number; full_name: string }
-    | undefined;
-  if (!st) {
-    res.status(404).json({ error: 'Student not found.' });
-    return;
-  }
 
-  let saved: { filename: string; mimeType: string; fileSize: number };
+  let saved: { filename: string; mimeType: string; fileSize: number } | null = null;
   try {
-    saved = saveBase64Image('students', photoDataUrl);
-  } catch (err: unknown) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid image upload.' });
-    return;
-  }
-
-  try {
-    const prev = db
-      .prepare(`SELECT storage_filename FROM student_photographs WHERE student_id = ?`)
-      .get(id) as { storage_filename: string } | undefined;
-
-    db.prepare(
-      `INSERT INTO student_photographs (student_id, storage_filename, mime_type, file_size, uploaded_by, uploaded_at)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (student_id) DO UPDATE SET
-         storage_filename = excluded.storage_filename,
-         mime_type = excluded.mime_type,
-         file_size = excluded.file_size,
-         uploaded_by = excluded.uploaded_by,
-         uploaded_at = excluded.uploaded_at`
-    ).run(id, saved.filename, saved.mimeType, saved.fileSize, req.auth!.userId, new Date().toISOString());
-
-    if (prev?.storage_filename) {
-      deleteMediaFile('students', prev.storage_filename);
+    const sb = getSupabase();
+    const { data: st, error: stErr } = await sb
+      .from('students')
+      .select('id, full_name')
+      .eq('id', id)
+      .maybeSingle();
+    if (stErr) throw new SupabaseQueryError(stErr.message, stErr.code);
+    if (!st) {
+      res.status(404).json({ error: 'Student not found.' });
+      return;
     }
 
-    logActivity({
+    try {
+      saved = await saveBase64Image('students', photoDataUrl);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid image upload.' });
+      return;
+    }
+
+    const { data: prev } = await sb
+      .from('student_photographs')
+      .select('storage_filename')
+      .eq('student_id', id)
+      .maybeSingle();
+
+    const { error: upsErr } = await sb.from('student_photographs').upsert(
+      {
+        student_id: id,
+        storage_filename: saved.filename,
+        mime_type: saved.mimeType,
+        file_size: saved.fileSize,
+        uploaded_by: req.auth!.userId,
+        uploaded_at: new Date().toISOString(),
+      },
+      { onConflict: 'student_id' }
+    );
+    if (upsErr) throw new SupabaseQueryError(upsErr.message, upsErr.code);
+
+    if (prev?.storage_filename) {
+      await deleteMediaFile('students', prev.storage_filename);
+    }
+
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
@@ -1686,30 +2187,31 @@ adminPeopleRouter.post('/students/:id/photo', (req: AuthedRequest, res) => {
 
     res.json({ ok: true, hasPhoto: true });
   } catch (err) {
-    deleteMediaFile('students', saved.filename);
-    console.error('Student photo save error:', err);
-    res.status(500).json({ error: 'Failed to save student photograph.' });
+    if (saved) await deleteMediaFile('students', saved.filename);
+    handleRouteError(res, err, 'Failed to save student photograph.');
   }
 });
 
-adminPeopleRouter.delete('/students/:id/photo', (req: AuthedRequest, res) => {
+adminPeopleRouter.delete('/students/:id/photo', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid student ID.' });
     return;
   }
   try {
-    const db = getDb();
-    const prev = db
-      .prepare(`SELECT storage_filename FROM student_photographs WHERE student_id = ?`)
-      .get(id) as { storage_filename: string } | undefined;
+    const sb = getSupabase();
+    const { data: prev } = await sb
+      .from('student_photographs')
+      .select('storage_filename')
+      .eq('student_id', id)
+      .maybeSingle();
 
-    db.prepare(`DELETE FROM student_photographs WHERE student_id = ?`).run(id);
+    await sb.from('student_photographs').delete().eq('student_id', id);
     if (prev?.storage_filename) {
-      deleteMediaFile('students', prev.storage_filename);
+      await deleteMediaFile('students', prev.storage_filename);
     }
 
-    logActivity({
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
@@ -1722,13 +2224,12 @@ adminPeopleRouter.delete('/students/:id/photo', (req: AuthedRequest, res) => {
 
     res.json({ ok: true, hasPhoto: false });
   } catch (err) {
-    console.error('Student photo remove error:', err);
-    res.status(500).json({ error: 'Failed to remove student photograph.' });
+    handleRouteError(res, err, 'Failed to remove student photograph.');
   }
 });
 
 // Admin password reset for any Student or Teacher user
-adminPeopleRouter.post('/users/:userId/reset-password', (req: AuthedRequest, res) => {
+adminPeopleRouter.post('/users/:userId/reset-password', async (req: AuthedRequest, res) => {
   const userId = Number(req.params.userId);
   const { newPassword } = req.body ?? {};
   if (!Number.isInteger(userId) || userId <= 0) {
@@ -1742,123 +2243,199 @@ adminPeopleRouter.post('/users/:userId/reset-password', (req: AuthedRequest, res
     return;
   }
   try {
-    const db = getDb();
-    const target = db
-      .prepare(`SELECT u.id, u.username, r.code AS role_code FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ?`)
-      .get(userId) as { id: number; username: string; role_code: string } | undefined;
+    const sb = getSupabase();
+    const { data: target, error: tErr } = await sb
+      .from('users')
+      .select('id, username, role_id')
+      .eq('id', userId)
+      .maybeSingle();
+    if (tErr) throw new SupabaseQueryError(tErr.message, tErr.code);
     if (!target) {
       res.status(404).json({ error: 'User not found.' });
       return;
     }
 
-    db.prepare(
-      `UPDATE users SET password_hash = ?, must_change_password = 1, updated_at = ? WHERE id = ?`
-    ).run(hashPassword(cleanPass), new Date().toISOString(), userId);
+    const { data: roleRow } = await sb
+      .from('roles')
+      .select('code')
+      .eq('id', Number(target.role_id))
+      .maybeSingle();
 
-    revokeUserSessions(userId, userId === req.auth!.userId ? req.auth!.sessionTokenHash : undefined);
+    const { error: updErr } = await sb
+      .from('users')
+      .update({
+        password_hash: hashPassword(cleanPass),
+        must_change_password: 1,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', userId);
+    if (updErr) throw new SupabaseQueryError(updErr.message, updErr.code);
 
-    logActivity({
+    await revokeUserSessions(
+      userId,
+      userId === req.auth!.userId ? req.auth!.sessionTokenHash : undefined
+    );
+
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
       action: 'ADMIN_RESET_PASSWORD',
       entityType: 'user',
       entityId: userId,
-      summary: `Reset password for ${target.role_code} account "${target.username}".`,
+      summary: `Reset password for ${roleRow?.code || 'USER'} account "${target.username}".`,
       ipAddress: getClientIp(req),
     });
 
     res.json({ ok: true, message: `Password reset for "${target.username}".` });
   } catch (err) {
-    console.error('Password reset error:', err);
-    res.status(500).json({ error: 'Failed to reset password.' });
+    handleRouteError(res, err, 'Failed to reset password.');
   }
 });
 
 // ---------------------------------------------------------------------------
 // TEACHER MANAGEMENT
 // ---------------------------------------------------------------------------
-adminPeopleRouter.get('/teachers', (req, res) => {
+adminPeopleRouter.get('/teachers', async (req, res) => {
   try {
-    const db = getDb();
+    const sb = getSupabase();
     const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
     const status = typeof req.query.status === 'string' ? req.query.status.trim().toUpperCase() : '';
     const includeRemoved = req.query.includeRemoved === '1';
 
-    const conditions: string[] = [];
-    const params: Array<string | number> = [];
+    const [teachers, users, marksEnteredRows, assignments, subjects, classes, sections, sessions] =
+      await Promise.all([
+        fetchAllRows<Record<string, unknown>>((from, to) =>
+          sb.from('teachers').select('*').order('full_name', { ascending: true }).range(from, to)
+        ),
+        fetchAllRows<{ id: number; username: string; is_active: number; last_login_at: string | null }>(
+          (from, to) =>
+            sb.from('users').select('id, username, is_active, last_login_at').range(from, to)
+        ),
+        fetchAllRows<{ entered_by: number | null }>((from, to) =>
+          sb.from('marks').select('entered_by').not('entered_by', 'is', null).range(from, to)
+        ),
+        fetchAllRows<Record<string, unknown>>((from, to) =>
+          sb.from('teacher_assignments').select('*').eq('is_active', 1).range(from, to)
+        ),
+        fetchAllRows<{ id: number; name: string; code: string }>((from, to) =>
+          sb.from('subjects').select('id, name, code').range(from, to)
+        ),
+        fetchAllRows<{ id: number; name: string; numeric_order: number }>((from, to) =>
+          sb.from('classes').select('id, name, numeric_order').range(from, to)
+        ),
+        fetchAllRows<{ id: number; name: string }>((from, to) =>
+          sb.from('sections').select('id, name').range(from, to)
+        ),
+        fetchAllRows<{ id: number; name: string; is_current: number }>((from, to) =>
+          sb.from('academic_sessions').select('id, name, is_current').range(from, to)
+        ),
+      ]);
 
-    if (!includeRemoved) {
-      conditions.push(`t.status != 'REMOVED'`);
-    }
-    if (status && ['ACTIVE', 'INACTIVE', 'REMOVED'].includes(status)) {
-      conditions.push(`t.status = ?`);
-      params.push(status);
-    }
-    if (search) {
-      conditions.push(
-        `(LOWER(t.full_name) LIKE ? OR LOWER(t.email) LIKE ? OR LOWER(t.phone) LIKE ? OR LOWER(u.username) LIKE ? OR LOWER(t.teacher_code) LIKE ? OR LOWER(t.qualification) LIKE ?)`
-      );
-      const p = `%${search}%`;
-      params.push(p, p, p, p, p, p);
+    const userMap = new Map(users.map((u) => [Number(u.id), u]));
+    const marksByUser = new Map<number, number>();
+    for (const m of marksEnteredRows) {
+      if (!m.entered_by) continue;
+      const uid = Number(m.entered_by);
+      marksByUser.set(uid, (marksByUser.get(uid) ?? 0) + 1);
     }
 
-    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    const teachers = db
-      .prepare(
-        `SELECT
-          t.id, t.teacher_code, t.user_id, t.full_name, t.qualification,
-          t.phone, t.email, t.address, t.status,
-          CASE WHEN t.photo_filename IS NOT NULL THEN 1 ELSE 0 END AS has_photo,
-          u.username, u.is_active AS account_active, u.last_login_at,
-          (SELECT COUNT(*) FROM marks m WHERE m.entered_by = t.user_id) AS historical_marks_count,
-          t.created_at
-         FROM teachers t
-         JOIN users u ON u.id = t.user_id
-         ${whereClause}
-         ORDER BY t.full_name ASC`
-      )
-      .all(...params) as Array<Record<string, unknown>>;
-
-    const assignments = db
-      .prepare(
-        `SELECT
-          ta.id, ta.teacher_id, ta.subject_id, ta.class_id, ta.section_id, ta.academic_session_id,
-          s.name AS subject_name, s.code AS subject_code,
-          c.name AS class_name, sec.name AS section_name,
-          acs.name AS session_name, acs.is_current
-         FROM teacher_assignments ta
-         JOIN subjects s ON s.id = ta.subject_id
-         JOIN classes c ON c.id = ta.class_id
-         LEFT JOIN sections sec ON sec.id = ta.section_id
-         JOIN academic_sessions acs ON acs.id = ta.academic_session_id
-         WHERE ta.is_active = 1
-         ORDER BY acs.is_current DESC, s.name ASC, c.numeric_order ASC`
-      )
-      .all() as Array<Record<string, unknown>>;
+    const subjMap = new Map(subjects.map((s) => [Number(s.id), s]));
+    const classMap = new Map(classes.map((c) => [Number(c.id), c]));
+    const secMap = new Map(sections.map((s) => [Number(s.id), s.name]));
+    const sessMap = new Map(sessions.map((s) => [Number(s.id), s]));
 
     const byTeacher = new Map<number, Array<Record<string, unknown>>>();
-    for (const a of assignments) {
+    const enrichedAssignments = assignments
+      .map((a) => {
+        const sub = subjMap.get(Number(a.subject_id));
+        const cls = classMap.get(Number(a.class_id));
+        const sess = sessMap.get(Number(a.academic_session_id));
+        const secName = a.section_id ? secMap.get(Number(a.section_id)) ?? null : null;
+        return {
+          id: Number(a.id),
+          teacher_id: Number(a.teacher_id),
+          subject_id: Number(a.subject_id),
+          class_id: Number(a.class_id),
+          section_id: a.section_id ? Number(a.section_id) : null,
+          academic_session_id: Number(a.academic_session_id),
+          subject_name: sub?.name ?? '',
+          subject_code: sub?.code ?? '',
+          class_name: cls?.name ?? '',
+          section_name: secName,
+          session_name: sess?.name ?? '',
+          is_current: sess?.is_current ?? 0,
+          _class_order: cls?.numeric_order ?? 999,
+        };
+      })
+      .sort((a, b) => {
+        if (b.is_current !== a.is_current) return b.is_current - a.is_current;
+        const sCmp = a.subject_name.localeCompare(b.subject_name);
+        if (sCmp !== 0) return sCmp;
+        return a._class_order - b._class_order;
+      });
+
+    for (const { _class_order: _ignored, ...a } of enrichedAssignments) {
       const tid = Number(a.teacher_id);
       const arr = byTeacher.get(tid) ?? [];
       arr.push(a);
       byTeacher.set(tid, arr);
     }
 
-    res.json({
-      teachers: teachers.map((t) => ({
-        ...t,
-        assignments: byTeacher.get(Number(t.id)) ?? [],
-      })),
-    });
+    const filteredTeachers = teachers
+      .map((t) => {
+        const u = userMap.get(Number(t.user_id));
+        if (!u) return null;
+        return {
+          id: Number(t.id),
+          teacher_code: String(t.teacher_code),
+          user_id: Number(t.user_id),
+          full_name: String(t.full_name),
+          qualification: String(t.qualification ?? ''),
+          phone: String(t.phone ?? ''),
+          email: String(t.email ?? ''),
+          address: String(t.address ?? ''),
+          status: String(t.status),
+          has_photo: t.photo_filename ? 1 : 0,
+          username: u.username,
+          account_active: u.is_active,
+          last_login_at: u.last_login_at,
+          historical_marks_count: marksByUser.get(Number(t.user_id)) ?? 0,
+          created_at: t.created_at,
+          assignments: byTeacher.get(Number(t.id)) ?? [],
+        };
+      })
+      .filter((t): t is NonNullable<typeof t> => {
+        if (!t) return false;
+        if (!includeRemoved && t.status === 'REMOVED') return false;
+        if (status && ['ACTIVE', 'INACTIVE', 'REMOVED'].includes(status) && t.status !== status) {
+          return false;
+        }
+        if (search) {
+          const hay = [
+            t.full_name,
+            t.email,
+            t.phone,
+            t.username,
+            t.teacher_code,
+            t.qualification,
+          ]
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        return true;
+      });
+
+    res.json({ teachers: filteredTeachers });
   } catch (err) {
-    console.error('Teachers fetch error:', err);
-    res.status(500).json({ error: 'Failed to load teachers.' });
+    handleRouteError(res, err, 'Failed to load teachers.');
   }
 });
 
-adminPeopleRouter.post('/teachers', (req: AuthedRequest, res) => {
-  const { fullName, qualification, phone, email, address, username, password, photoDataUrl } = req.body ?? {};
+adminPeopleRouter.post('/teachers', async (req: AuthedRequest, res) => {
+  const { fullName, qualification, phone, email, address, username, password, photoDataUrl } =
+    req.body ?? {};
   const cleanName = typeof fullName === 'string' ? fullName.trim() : '';
   const cleanUser = typeof username === 'string' ? username.trim() : '';
   const cleanPass = typeof password === 'string' ? password : '';
@@ -1884,49 +2461,63 @@ adminPeopleRouter.post('/teachers', (req: AuthedRequest, res) => {
   }
 
   let savedPhoto: { filename: string; mimeType: string; fileSize: number } | null = null;
-  if (typeof photoDataUrl === 'string' && photoDataUrl.trim()) {
-    try {
-      savedPhoto = saveBase64Image('teachers', photoDataUrl.trim());
-    } catch (err: unknown) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid photograph.' });
-      return;
-    }
-  }
+  let createdUserId: number | null = null;
 
   try {
-    const teacherId = runTransaction((db) => {
-      const roleRow = db.prepare(`SELECT id FROM roles WHERE code = 'TEACHER'`).get() as { id: number };
-      const uInfo = db
-        .prepare(
-          `INSERT INTO users (username, email, full_name, password_hash, role_id, is_active, must_change_password)
-           VALUES (?, ?, ?, ?, ?, 1, 0)`
-        )
-        .run(cleanUser, cleanEmail || null, cleanName, hashPassword(cleanPass), roleRow.id);
-      const userId = Number(uInfo.lastInsertRowid);
-      const teacherCode = nextCode('BRM-T', 'teachers', 'teacher_code');
+    const sb = getSupabase();
+    if (typeof photoDataUrl === 'string' && photoDataUrl.trim()) {
+      try {
+        savedPhoto = await saveBase64Image('teachers', photoDataUrl.trim());
+      } catch (err: unknown) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid photograph.' });
+        return;
+      }
+    }
 
-      const tInfo = db
-        .prepare(
-          `INSERT INTO teachers (
-            teacher_code, user_id, full_name, qualification, phone, email, address,
-            photo_filename, photo_mime_type, status
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')`
-        )
-        .run(
-          teacherCode,
-          userId,
-          cleanName,
-          typeof qualification === 'string' ? qualification.trim().slice(0, 120) : '',
-          typeof phone === 'string' ? phone.trim().slice(0, 40) : '',
-          cleanEmail,
-          typeof address === 'string' ? address.trim().slice(0, 300) : '',
-          savedPhoto?.filename ?? null,
-          savedPhoto?.mimeType ?? null
-        );
-      return Number(tInfo.lastInsertRowid);
-    });
+    const { data: roleRow, error: rErr } = await sb
+      .from('roles')
+      .select('id')
+      .eq('code', 'TEACHER')
+      .single();
+    if (rErr || !roleRow) throw new SupabaseQueryError(rErr?.message || 'Teacher role missing.');
 
-    logActivity({
+    const { data: uRow, error: uInsErr } = await sb
+      .from('users')
+      .insert({
+        username: cleanUser,
+        email: cleanEmail || null,
+        full_name: cleanName,
+        password_hash: hashPassword(cleanPass),
+        role_id: roleRow.id,
+        is_active: 1,
+        must_change_password: 0,
+      })
+      .select('id')
+      .single();
+    if (uInsErr) throw uInsErr;
+    createdUserId = Number(uRow.id);
+
+    const teacherCode = await nextCode('BRM-T', 'teachers', 'teacher_code');
+    const { data: tRow, error: tInsErr } = await sb
+      .from('teachers')
+      .insert({
+        teacher_code: teacherCode,
+        user_id: createdUserId,
+        full_name: cleanName,
+        qualification: typeof qualification === 'string' ? qualification.trim().slice(0, 120) : '',
+        phone: typeof phone === 'string' ? phone.trim().slice(0, 40) : '',
+        email: cleanEmail,
+        address: typeof address === 'string' ? address.trim().slice(0, 300) : '',
+        photo_filename: savedPhoto?.filename ?? null,
+        photo_mime_type: savedPhoto?.mimeType ?? null,
+        status: 'ACTIVE',
+      })
+      .select('id')
+      .single();
+    if (tInsErr) throw tInsErr;
+
+    const teacherId = Number(tRow.id);
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
@@ -1939,18 +2530,21 @@ adminPeopleRouter.post('/teachers', (req: AuthedRequest, res) => {
 
     res.status(201).json({ id: teacherId });
   } catch (err: unknown) {
-    if (savedPhoto) deleteMediaFile('teachers', savedPhoto.filename);
-    const msg = err instanceof Error ? err.message : '';
-    if (msg.includes('users.username')) {
+    if (createdUserId) {
+      await getSupabase().from('users').delete().eq('id', createdUserId);
+    }
+    if (savedPhoto) await deleteMediaFile('teachers', savedPhoto.filename);
+
+    const errStr = pgErrorText(err);
+    if (isPgUniqueError(err) && (errStr.includes('idx_users_username_lower') || errStr.includes('username'))) {
       res.status(409).json({ error: 'Username is already taken.' });
       return;
     }
-    console.error('Teacher create error:', err);
-    res.status(500).json({ error: 'Failed to create teacher.' });
+    handleRouteError(res, err, 'Failed to create teacher.');
   }
 });
 
-adminPeopleRouter.put('/teachers/:id', (req: AuthedRequest, res) => {
+adminPeopleRouter.put('/teachers/:id', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid teacher ID.' });
@@ -1958,168 +2552,192 @@ adminPeopleRouter.put('/teachers/:id', (req: AuthedRequest, res) => {
   }
   const { fullName, qualification, phone, email, address, username, status } = req.body ?? {};
   try {
-    const cleanName = runTransaction((db) => {
-      const existing = db.prepare(`SELECT * FROM teachers WHERE id = ?`).get(id) as
-        | Record<string, unknown>
-        | undefined;
-      if (!existing) return null;
-
-      const nextName =
-        typeof fullName === 'string' && fullName.trim() ? fullName.trim() : String(existing.full_name);
-      const nextEmail = email !== undefined ? String(email).trim() : String(existing.email);
-      const nextStatus =
-        typeof status === 'string' && ['ACTIVE', 'INACTIVE', 'REMOVED'].includes(status)
-          ? status
-          : String(existing.status);
-
-      if (nextEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
-        throw new Error('VALIDATION:Please provide a valid email address.');
-      }
-
-      if (typeof username === 'string' && username.trim()) {
-        const uErr = validateUsername(username.trim());
-        if (uErr) throw new Error(`VALIDATION:${uErr}`);
-        db.prepare(
-          `UPDATE users SET username = ?, email = ?, full_name = ?, is_active = ?, updated_at = ? WHERE id = ?`
-        ).run(
-          username.trim(),
-          nextEmail || null,
-          nextName,
-          nextStatus === 'ACTIVE' ? 1 : 0,
-          new Date().toISOString(),
-          existing.user_id as number
-        );
-      } else {
-        db.prepare(
-          `UPDATE users SET email = ?, full_name = ?, is_active = ?, updated_at = ? WHERE id = ?`
-        ).run(
-          nextEmail || null,
-          nextName,
-          nextStatus === 'ACTIVE' ? 1 : 0,
-          new Date().toISOString(),
-          existing.user_id as number
-        );
-      }
-
-      if (nextStatus !== 'ACTIVE') {
-        revokeUserSessions(existing.user_id as number);
-      }
-
-      db.prepare(
-        `UPDATE teachers SET
-          full_name = ?, qualification = ?, phone = ?, email = ?, address = ?, status = ?, updated_at = ?
-         WHERE id = ?`
-      ).run(
-        nextName,
-        qualification !== undefined ? String(qualification).trim().slice(0, 120) : String(existing.qualification),
-        phone !== undefined ? String(phone).trim().slice(0, 40) : String(existing.phone),
-        nextEmail,
-        address !== undefined ? String(address).trim().slice(0, 300) : String(existing.address),
-        nextStatus,
-        new Date().toISOString(),
-        id
-      );
-
-      return nextName;
-    });
-
-    if (!cleanName) {
+    const sb = getSupabase();
+    const { data: existing, error: exErr } = await sb
+      .from('teachers')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+    if (exErr) throw new SupabaseQueryError(exErr.message, exErr.code);
+    if (!existing) {
       res.status(404).json({ error: 'Teacher not found.' });
       return;
     }
 
-    logActivity({
+    const nextName =
+      typeof fullName === 'string' && fullName.trim() ? fullName.trim() : String(existing.full_name);
+    const nextEmail = email !== undefined ? String(email).trim() : String(existing.email ?? '');
+    const nextStatus =
+      typeof status === 'string' && ['ACTIVE', 'INACTIVE', 'REMOVED'].includes(status)
+        ? status
+        : String(existing.status);
+
+    if (nextEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+      res.status(400).json({ error: 'Please provide a valid email address.' });
+      return;
+    }
+
+    const userId = Number(existing.user_id);
+    const nowIso = new Date().toISOString();
+
+    if (typeof username === 'string' && username.trim()) {
+      const uErr = validateUsername(username.trim());
+      if (uErr) {
+        res.status(400).json({ error: uErr });
+        return;
+      }
+      const { error: uUpdErr } = await sb
+        .from('users')
+        .update({
+          username: username.trim(),
+          email: nextEmail || null,
+          full_name: nextName,
+          is_active: nextStatus === 'ACTIVE' ? 1 : 0,
+          updated_at: nowIso,
+        })
+        .eq('id', userId);
+      if (uUpdErr) {
+        if (isPgUniqueError(uUpdErr)) {
+          res.status(409).json({ error: 'Username is already in use.' });
+          return;
+        }
+        throw new SupabaseQueryError(uUpdErr.message, uUpdErr.code);
+      }
+    } else {
+      const { error: uUpdErr } = await sb
+        .from('users')
+        .update({
+          email: nextEmail || null,
+          full_name: nextName,
+          is_active: nextStatus === 'ACTIVE' ? 1 : 0,
+          updated_at: nowIso,
+        })
+        .eq('id', userId);
+      if (uUpdErr) throw new SupabaseQueryError(uUpdErr.message, uUpdErr.code);
+    }
+
+    if (nextStatus !== 'ACTIVE') {
+      await revokeUserSessions(userId);
+    }
+
+    const { error: tUpdErr } = await sb
+      .from('teachers')
+      .update({
+        full_name: nextName,
+        qualification:
+          qualification !== undefined
+            ? String(qualification).trim().slice(0, 120)
+            : String(existing.qualification ?? ''),
+        phone: phone !== undefined ? String(phone).trim().slice(0, 40) : String(existing.phone ?? ''),
+        email: nextEmail,
+        address:
+          address !== undefined ? String(address).trim().slice(0, 300) : String(existing.address ?? ''),
+        status: nextStatus,
+        updated_at: nowIso,
+      })
+      .eq('id', id);
+    if (tUpdErr) throw new SupabaseQueryError(tUpdErr.message, tUpdErr.code);
+
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
       action: 'UPDATE_TEACHER',
       entityType: 'teacher',
       entityId: id,
-      summary: `Updated teacher "${cleanName}".`,
+      summary: `Updated teacher "${nextName}".`,
       ipAddress: getClientIp(req),
     });
 
     res.json({ ok: true });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '';
-    if (msg.startsWith('VALIDATION:')) {
-      res.status(400).json({ error: msg.slice(11) });
-      return;
-    }
-    if (msg.includes('users.username')) {
-      res.status(409).json({ error: 'Username is already in use.' });
-      return;
-    }
-    console.error('Teacher update error:', err);
-    res.status(500).json({ error: 'Failed to update teacher.' });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to update teacher.');
   }
 });
 
-adminPeopleRouter.post('/teachers/:id/photo', (req: AuthedRequest, res) => {
+adminPeopleRouter.post('/teachers/:id/photo', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   const { photoDataUrl } = req.body ?? {};
   if (!Number.isInteger(id) || id <= 0 || typeof photoDataUrl !== 'string') {
     res.status(400).json({ error: 'Valid teacher ID and image data are required.' });
     return;
   }
-  const db = getDb();
-  const existing = db
-    .prepare(`SELECT id, full_name, photo_filename FROM teachers WHERE id = ?`)
-    .get(id) as { id: number; full_name: string; photo_filename: string | null } | undefined;
-  if (!existing) {
-    res.status(404).json({ error: 'Teacher not found.' });
-    return;
-  }
 
-  let saved: { filename: string; mimeType: string; fileSize: number };
+  let saved: { filename: string; mimeType: string; fileSize: number } | null = null;
   try {
-    saved = saveBase64Image('teachers', photoDataUrl);
-  } catch (err: unknown) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid image upload.' });
-    return;
-  }
+    const sb = getSupabase();
+    const { data: existing, error: exErr } = await sb
+      .from('teachers')
+      .select('id, full_name, photo_filename')
+      .eq('id', id)
+      .maybeSingle();
+    if (exErr) throw new SupabaseQueryError(exErr.message, exErr.code);
+    if (!existing) {
+      res.status(404).json({ error: 'Teacher not found.' });
+      return;
+    }
 
-  try {
-    db.prepare(`UPDATE teachers SET photo_filename = ?, photo_mime_type = ?, updated_at = ? WHERE id = ?`).run(
-      saved.filename,
-      saved.mimeType,
-      new Date().toISOString(),
-      id
-    );
-    if (existing.photo_filename) deleteMediaFile('teachers', existing.photo_filename);
+    try {
+      saved = await saveBase64Image('teachers', photoDataUrl);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid image upload.' });
+      return;
+    }
+
+    const { error: updErr } = await sb
+      .from('teachers')
+      .update({
+        photo_filename: saved.filename,
+        photo_mime_type: saved.mimeType,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', id);
+    if (updErr) throw new SupabaseQueryError(updErr.message, updErr.code);
+
+    if (existing.photo_filename) {
+      await deleteMediaFile('teachers', existing.photo_filename);
+    }
     res.json({ ok: true, hasPhoto: true });
   } catch (err) {
-    deleteMediaFile('teachers', saved.filename);
-    console.error('Teacher photo error:', err);
-    res.status(500).json({ error: 'Failed to save teacher photograph.' });
+    if (saved) await deleteMediaFile('teachers', saved.filename);
+    handleRouteError(res, err, 'Failed to save teacher photograph.');
   }
 });
 
-adminPeopleRouter.delete('/teachers/:id/photo', (req: AuthedRequest, res) => {
+adminPeopleRouter.delete('/teachers/:id/photo', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid teacher ID.' });
     return;
   }
   try {
-    const db = getDb();
-    const existing = db
-      .prepare(`SELECT photo_filename FROM teachers WHERE id = ?`)
-      .get(id) as { photo_filename: string | null } | undefined;
-    db.prepare(`UPDATE teachers SET photo_filename = NULL, photo_mime_type = NULL, updated_at = ? WHERE id = ?`).run(
-      new Date().toISOString(),
-      id
-    );
-    if (existing?.photo_filename) deleteMediaFile('teachers', existing.photo_filename);
+    const sb = getSupabase();
+    const { data: existing } = await sb
+      .from('teachers')
+      .select('photo_filename')
+      .eq('id', id)
+      .maybeSingle();
+
+    await sb
+      .from('teachers')
+      .update({
+        photo_filename: null,
+        photo_mime_type: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', id);
+
+    if (existing?.photo_filename) {
+      await deleteMediaFile('teachers', existing.photo_filename);
+    }
     res.json({ ok: true, hasPhoto: false });
   } catch (err) {
-    console.error('Teacher photo delete error:', err);
-    res.status(500).json({ error: 'Failed to remove teacher photograph.' });
+    handleRouteError(res, err, 'Failed to remove teacher photograph.');
   }
 });
 
 // Safe removal / deactivation — NEVER deletes historical examination marks or student results!
-adminPeopleRouter.post('/teachers/:id/remove', (req: AuthedRequest, res) => {
+adminPeopleRouter.post('/teachers/:id/remove', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   const { mode } = req.body ?? {}; // 'DEACTIVATE' | 'SAFE_REMOVE' | 'REACTIVATE'
   if (!Number.isInteger(id) || id <= 0) {
@@ -2130,116 +2748,164 @@ adminPeopleRouter.post('/teachers/:id/remove', (req: AuthedRequest, res) => {
     mode === 'REACTIVATE' ? 'ACTIVE' : mode === 'SAFE_REMOVE' ? 'REMOVED' : 'INACTIVE';
 
   try {
-    const info = runTransaction((db) => {
-      const t = db
-        .prepare(`SELECT id, user_id, full_name FROM teachers WHERE id = ?`)
-        .get(id) as { id: number; user_id: number; full_name: string } | undefined;
-      if (!t) return null;
-
-      db.prepare(`UPDATE teachers SET status = ?, updated_at = ? WHERE id = ?`).run(
-        targetStatus,
-        new Date().toISOString(),
-        id
-      );
-      db.prepare(`UPDATE users SET is_active = ?, updated_at = ? WHERE id = ?`).run(
-        targetStatus === 'ACTIVE' ? 1 : 0,
-        new Date().toISOString(),
-        t.user_id
-      );
-
-      if (targetStatus === 'REMOVED') {
-        // Deactivate active assignments so removed teacher no longer appears on active rosters,
-        // while preserving all historical examination marks & results intact.
-        db.prepare(`UPDATE teacher_assignments SET is_active = 0 WHERE teacher_id = ?`).run(id);
-      }
-
-      if (targetStatus !== 'ACTIVE') {
-        revokeUserSessions(t.user_id);
-      }
-
-      const preservedMarks = (
-        db.prepare(`SELECT COUNT(*) AS c FROM marks WHERE entered_by = ?`).get(t.user_id) as { c: number }
-      ).c;
-
-      return { fullName: t.full_name, preservedMarks };
-    });
-
-    if (!info) {
+    const sb = getSupabase();
+    const { data: t, error: tErr } = await sb
+      .from('teachers')
+      .select('id, user_id, full_name')
+      .eq('id', id)
+      .maybeSingle();
+    if (tErr) throw new SupabaseQueryError(tErr.message, tErr.code);
+    if (!t) {
       res.status(404).json({ error: 'Teacher not found.' });
       return;
     }
 
-    logActivity({
+    const nowIso = new Date().toISOString();
+    const userId = Number(t.user_id);
+
+    await sb.from('teachers').update({ status: targetStatus, updated_at: nowIso }).eq('id', id);
+    await sb
+      .from('users')
+      .update({ is_active: targetStatus === 'ACTIVE' ? 1 : 0, updated_at: nowIso })
+      .eq('id', userId);
+
+    if (targetStatus === 'REMOVED') {
+      await sb.from('teacher_assignments').update({ is_active: 0 }).eq('teacher_id', id);
+    }
+
+    if (targetStatus !== 'ACTIVE') {
+      await revokeUserSessions(userId);
+    }
+
+    const preservedMarks = await countTable('marks', (q) => q.eq('entered_by', userId));
+
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
-      action: targetStatus === 'ACTIVE' ? 'REACTIVATE_TEACHER' : targetStatus === 'REMOVED' ? 'REMOVE_TEACHER_SAFE' : 'DEACTIVATE_TEACHER',
+      action:
+        targetStatus === 'ACTIVE'
+          ? 'REACTIVATE_TEACHER'
+          : targetStatus === 'REMOVED'
+            ? 'REMOVE_TEACHER_SAFE'
+            : 'DEACTIVATE_TEACHER',
       entityType: 'teacher',
       entityId: id,
-      summary: `Set teacher "${info.fullName}" to ${targetStatus} (${info.preservedMarks} historical mark record(s) preserved).`,
+      summary: `Set teacher "${t.full_name}" to ${targetStatus} (${preservedMarks} historical mark record(s) preserved).`,
       ipAddress: getClientIp(req),
     });
 
     res.json({
       ok: true,
       status: targetStatus,
-      preservedMarksCount: info.preservedMarks,
+      preservedMarksCount: preservedMarks,
     });
   } catch (err) {
-    console.error('Teacher safe remove error:', err);
-    res.status(500).json({ error: 'Failed to update teacher status.' });
+    handleRouteError(res, err, 'Failed to update teacher status.');
   }
 });
 
 // ---------------------------------------------------------------------------
 // SUBJECT MANAGEMENT
 // ---------------------------------------------------------------------------
-adminPeopleRouter.get('/subjects', (req, res) => {
+adminPeopleRouter.get('/subjects', async (req, res) => {
   try {
-    const db = getDb();
+    const sb = getSupabase();
     const includeArchived = req.query.includeArchived === '1';
-    const subjects = db
-      .prepare(
-        `SELECT s.*,
-                (SELECT COUNT(*) FROM marks m WHERE m.subject_id = s.id) AS historical_marks_count
-         FROM subjects s
-         ${includeArchived ? '' : 'WHERE s.is_archived = 0'}
-         ORDER BY s.is_archived ASC, s.is_optional ASC, s.name ASC`
-      )
-      .all() as Array<Record<string, unknown>>;
 
-    const classLinks = db
-      .prepare(
-        `SELECT cs.*, c.name AS class_name
-         FROM class_subjects cs
-         JOIN classes c ON c.id = cs.class_id
-         ORDER BY c.numeric_order ASC, c.name ASC`
-      )
-      .all() as Array<Record<string, unknown>>;
+    const [subjects, marksRows, classSubjects, classes, teacherAssignments, teachers, sessions] =
+      await Promise.all([
+        fetchAllRows<Record<string, unknown>>((from, to) => {
+          let q = sb.from('subjects').select('*');
+          if (!includeArchived) q = q.eq('is_archived', 0);
+          return q
+            .order('is_archived', { ascending: true })
+            .order('is_optional', { ascending: true })
+            .order('name', { ascending: true })
+            .range(from, to);
+        }),
+        fetchAllRows<{ subject_id: number }>((from, to) =>
+          sb.from('marks').select('subject_id').range(from, to)
+        ),
+        fetchAllRows<Record<string, unknown>>((from, to) =>
+          sb.from('class_subjects').select('*').range(from, to)
+        ),
+        fetchAllRows<{ id: number; name: string; numeric_order: number }>((from, to) =>
+          sb.from('classes').select('id, name, numeric_order').range(from, to)
+        ),
+        fetchAllRows<{
+          id: number;
+          subject_id: number;
+          teacher_id: number;
+          class_id: number;
+          academic_session_id: number;
+        }>((from, to) =>
+          sb
+            .from('teacher_assignments')
+            .select('id, subject_id, teacher_id, class_id, academic_session_id')
+            .eq('is_active', 1)
+            .range(from, to)
+        ),
+        fetchAllRows<{ id: number; full_name: string; status: string }>((from, to) =>
+          sb.from('teachers').select('id, full_name, status').neq('status', 'REMOVED').range(from, to)
+        ),
+        fetchAllRows<{ id: number; name: string }>((from, to) =>
+          sb.from('academic_sessions').select('id, name').range(from, to)
+        ),
+      ]);
 
-    const teacherLinks = db
-      .prepare(
-        `SELECT ta.id, ta.subject_id, ta.teacher_id, ta.class_id, t.full_name AS teacher_name,
-                c.name AS class_name, acs.name AS session_name
-         FROM teacher_assignments ta
-         JOIN teachers t ON t.id = ta.teacher_id
-         JOIN classes c ON c.id = ta.class_id
-         JOIN academic_sessions acs ON acs.id = ta.academic_session_id
-         WHERE ta.is_active = 1 AND t.status != 'REMOVED'
-         ORDER BY c.numeric_order ASC, t.full_name ASC`
-      )
-      .all() as Array<Record<string, unknown>>;
+    const marksCountMap = new Map<number, number>();
+    for (const m of marksRows) {
+      const sid = Number(m.subject_id);
+      marksCountMap.set(sid, (marksCountMap.get(sid) ?? 0) + 1);
+    }
+
+    const classMap = new Map(classes.map((c) => [Number(c.id), c]));
+    const teacherMap = new Map(teachers.map((t) => [Number(t.id), t]));
+    const sessMap = new Map(sessions.map((s) => [Number(s.id), s.name]));
 
     const classesBySubj = new Map<number, Array<Record<string, unknown>>>();
-    for (const cl of classLinks) {
+    const sortedClassSubjects = [...classSubjects].sort((a, b) => {
+      const ca = classMap.get(Number(a.class_id));
+      const cb = classMap.get(Number(b.class_id));
+      const ordDiff = (ca?.numeric_order ?? 999) - (cb?.numeric_order ?? 999);
+      if (ordDiff !== 0) return ordDiff;
+      return (ca?.name || '').localeCompare(cb?.name || '');
+    });
+    for (const cl of sortedClassSubjects) {
       const sid = Number(cl.subject_id);
       const list = classesBySubj.get(sid) ?? [];
-      list.push(cl);
+      list.push({
+        ...cl,
+        class_name: classMap.get(Number(cl.class_id))?.name ?? '',
+      });
       classesBySubj.set(sid, list);
     }
 
     const teachersBySubj = new Map<number, Array<Record<string, unknown>>>();
-    for (const tl of teacherLinks) {
+    const sortedTeacherLinks = teacherAssignments
+      .map((ta) => {
+        const t = teacherMap.get(Number(ta.teacher_id));
+        if (!t) return null;
+        const c = classMap.get(Number(ta.class_id));
+        return {
+          id: Number(ta.id),
+          subject_id: Number(ta.subject_id),
+          teacher_id: Number(ta.teacher_id),
+          class_id: Number(ta.class_id),
+          teacher_name: t.full_name,
+          class_name: c?.name ?? '',
+          session_name: sessMap.get(Number(ta.academic_session_id)) ?? '',
+          _class_order: c?.numeric_order ?? 999,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort((a, b) => {
+        if (a._class_order !== b._class_order) return a._class_order - b._class_order;
+        return a.teacher_name.localeCompare(b.teacher_name);
+      });
+
+    for (const { _class_order: _ignored, ...tl } of sortedTeacherLinks) {
       const sid = Number(tl.subject_id);
       const list = teachersBySubj.get(sid) ?? [];
       list.push(tl);
@@ -2249,17 +2915,17 @@ adminPeopleRouter.get('/subjects', (req, res) => {
     res.json({
       subjects: subjects.map((s) => ({
         ...s,
+        historical_marks_count: marksCountMap.get(Number(s.id)) ?? 0,
         assignedClasses: classesBySubj.get(Number(s.id)) ?? [],
         assignedTeachers: teachersBySubj.get(Number(s.id)) ?? [],
       })),
     });
   } catch (err) {
-    console.error('Subjects fetch error:', err);
-    res.status(500).json({ error: 'Failed to load subjects.' });
+    handleRouteError(res, err, 'Failed to load subjects.');
   }
 });
 
-adminPeopleRouter.post('/subjects', (req: AuthedRequest, res) => {
+adminPeopleRouter.post('/subjects', async (req: AuthedRequest, res) => {
   const { code, name, defaultMaxMarks, defaultPassingMarks, isOptional, classIds } = req.body ?? {};
   const cleanCode = typeof code === 'string' ? code.trim().toUpperCase() : '';
   const cleanName = typeof name === 'string' ? name.trim() : '';
@@ -2284,31 +2950,48 @@ adminPeopleRouter.post('/subjects', (req: AuthedRequest, res) => {
   }
 
   try {
-    const subjectId = runTransaction((db) => {
-      const info = db
-        .prepare(
-          `INSERT INTO subjects (code, name, default_max_marks, default_passing_marks, is_optional, is_archived)
-           VALUES (?, ?, ?, ?, ?, 0)`
-        )
-        .run(cleanCode, cleanName, maxM, passM, isOptional ? 1 : 0);
-      const id = Number(info.lastInsertRowid);
+    const sb = getSupabase();
+    const { data: created, error: insErr } = await sb
+      .from('subjects')
+      .insert({
+        code: cleanCode,
+        name: cleanName,
+        default_max_marks: maxM,
+        default_passing_marks: passM,
+        is_optional: isOptional ? 1 : 0,
+        is_archived: 0,
+      })
+      .select('id')
+      .single();
 
-      if (Array.isArray(classIds)) {
-        const ins = db.prepare(
-          `INSERT OR IGNORE INTO class_subjects (class_id, subject_id, max_marks, passing_marks, is_optional)
-           VALUES (?, ?, ?, ?, ?)`
-        );
-        for (const cid of classIds) {
-          const numCid = Number(cid);
-          if (Number.isInteger(numCid) && numCid > 0) {
-            ins.run(numCid, id, maxM, passM, isOptional ? 1 : 0);
-          }
-        }
+    if (insErr) {
+      if (isPgUniqueError(insErr)) {
+        res.status(409).json({ error: 'A subject with this code already exists.' });
+        return;
       }
-      return id;
-    });
+      throw new SupabaseQueryError(insErr.message, insErr.code);
+    }
 
-    logActivity({
+    const subjectId = Number(created.id);
+    if (Array.isArray(classIds)) {
+      const validIds = Array.from(
+        new Set(classIds.map((c) => Number(c)).filter((n) => Number.isInteger(n) && n > 0))
+      );
+      if (validIds.length > 0) {
+        await sb.from('class_subjects').upsert(
+          validIds.map((cid) => ({
+            class_id: cid,
+            subject_id: subjectId,
+            max_marks: maxM,
+            passing_marks: passM,
+            is_optional: isOptional ? 1 : 0,
+          })),
+          { onConflict: 'class_id,subject_id', ignoreDuplicates: true }
+        );
+      }
+    }
+
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
@@ -2320,18 +3003,12 @@ adminPeopleRouter.post('/subjects', (req: AuthedRequest, res) => {
     });
 
     res.status(201).json({ id: subjectId });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '';
-    if (msg.includes('UNIQUE')) {
-      res.status(409).json({ error: 'A subject with this code already exists.' });
-      return;
-    }
-    console.error('Subject create error:', err);
-    res.status(500).json({ error: 'Failed to create subject.' });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to create subject.');
   }
 });
 
-adminPeopleRouter.put('/subjects/:id', (req: AuthedRequest, res) => {
+adminPeopleRouter.put('/subjects/:id', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid subject ID.' });
@@ -2340,212 +3017,262 @@ adminPeopleRouter.put('/subjects/:id', (req: AuthedRequest, res) => {
   const { code, name, defaultMaxMarks, defaultPassingMarks, isOptional, isArchived, classIds } =
     req.body ?? {};
   try {
-    const updatedName = runTransaction((db) => {
-      const existing = db.prepare(`SELECT * FROM subjects WHERE id = ?`).get(id) as
-        | {
-            id: number;
-            code: string;
-            name: string;
-            default_max_marks: number;
-            default_passing_marks: number;
-            is_optional: number;
-            is_archived: number;
-          }
-        | undefined;
-      if (!existing) return null;
-
-      const nextCodeVal =
-        typeof code === 'string' && code.trim() ? code.trim().toUpperCase() : existing.code;
-      const nextName = typeof name === 'string' && name.trim() ? name.trim() : existing.name;
-      const maxM = defaultMaxMarks !== undefined ? Number(defaultMaxMarks) : existing.default_max_marks;
-      const passM =
-        defaultPassingMarks !== undefined ? Number(defaultPassingMarks) : existing.default_passing_marks;
-      const opt = isOptional !== undefined ? (isOptional ? 1 : 0) : existing.is_optional;
-      const arch = isArchived !== undefined ? (isArchived ? 1 : 0) : existing.is_archived;
-
-      if (!Number.isFinite(maxM) || maxM <= 0 || maxM > 1000) {
-        throw new Error('VALIDATION:Maximum marks must be between 1 and 1000.');
-      }
-      if (!Number.isFinite(passM) || passM < 0 || passM > maxM) {
-        throw new Error('VALIDATION:Passing marks must be between 0 and maximum marks.');
-      }
-
-      db.prepare(
-        `UPDATE subjects
-         SET code = ?, name = ?, default_max_marks = ?, default_passing_marks = ?, is_optional = ?, is_archived = ?, updated_at = ?
-         WHERE id = ?`
-      ).run(nextCodeVal, nextName, maxM, passM, opt, arch, new Date().toISOString(), id);
-
-      if (Array.isArray(classIds)) {
-        const cleanIds = classIds
-          .map((x) => Number(x))
-          .filter((x) => Number.isInteger(x) && x > 0);
-        const currentRows = db
-          .prepare(`SELECT class_id FROM class_subjects WHERE subject_id = ?`)
-          .all(id) as Array<{ class_id: number }>;
-        const currentSet = new Set(currentRows.map((r) => r.class_id));
-        const nextSet = new Set(cleanIds);
-
-        for (const cid of currentSet) {
-          if (!nextSet.has(cid)) {
-            db.prepare(`DELETE FROM class_subjects WHERE subject_id = ? AND class_id = ?`).run(id, cid);
-          }
-        }
-        const upsert = db.prepare(
-          `INSERT INTO class_subjects (class_id, subject_id, max_marks, passing_marks, is_optional)
-           VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT (class_id, subject_id) DO UPDATE SET
-             max_marks = excluded.max_marks,
-             passing_marks = excluded.passing_marks,
-             is_optional = excluded.is_optional`
-        );
-        for (const cid of nextSet) {
-          upsert.run(cid, id, maxM, passM, opt);
-        }
-      }
-
-      return nextName;
-    });
-
-    if (!updatedName) {
+    const sb = getSupabase();
+    const { data: existing, error: exErr } = await sb
+      .from('subjects')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+    if (exErr) throw new SupabaseQueryError(exErr.message, exErr.code);
+    if (!existing) {
       res.status(404).json({ error: 'Subject not found.' });
       return;
     }
 
-    logActivity({
+    const nextCodeVal =
+      typeof code === 'string' && code.trim() ? code.trim().toUpperCase() : String(existing.code);
+    const nextName =
+      typeof name === 'string' && name.trim() ? name.trim() : String(existing.name);
+    const maxM =
+      defaultMaxMarks !== undefined ? Number(defaultMaxMarks) : Number(existing.default_max_marks);
+    const passM =
+      defaultPassingMarks !== undefined
+        ? Number(defaultPassingMarks)
+        : Number(existing.default_passing_marks);
+    const opt = isOptional !== undefined ? (isOptional ? 1 : 0) : Number(existing.is_optional);
+    const arch = isArchived !== undefined ? (isArchived ? 1 : 0) : Number(existing.is_archived);
+
+    if (!Number.isFinite(maxM) || maxM <= 0 || maxM > 1000) {
+      res.status(400).json({ error: 'Maximum marks must be between 1 and 1000.' });
+      return;
+    }
+    if (!Number.isFinite(passM) || passM < 0 || passM > maxM) {
+      res.status(400).json({ error: 'Passing marks must be between 0 and maximum marks.' });
+      return;
+    }
+
+    const { error: updErr } = await sb
+      .from('subjects')
+      .update({
+        code: nextCodeVal,
+        name: nextName,
+        default_max_marks: maxM,
+        default_passing_marks: passM,
+        is_optional: opt,
+        is_archived: arch,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', id);
+
+    if (updErr) {
+      if (isPgUniqueError(updErr)) {
+        res.status(409).json({ error: 'Another subject already uses this code.' });
+        return;
+      }
+      throw new SupabaseQueryError(updErr.message, updErr.code);
+    }
+
+    if (Array.isArray(classIds)) {
+      const cleanIds = Array.from(
+        new Set(classIds.map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0))
+      );
+      const { data: currentRows } = await sb
+        .from('class_subjects')
+        .select('class_id')
+        .eq('subject_id', id);
+      const currentSet = new Set((currentRows ?? []).map((r) => Number(r.class_id)));
+      const nextSet = new Set(cleanIds);
+
+      const toRemove = [...currentSet].filter((cid) => !nextSet.has(cid));
+      if (toRemove.length > 0) {
+        await sb
+          .from('class_subjects')
+          .delete()
+          .eq('subject_id', id)
+          .in('class_id', toRemove);
+      }
+
+      if (cleanIds.length > 0) {
+        await sb.from('class_subjects').upsert(
+          cleanIds.map((cid) => ({
+            class_id: cid,
+            subject_id: id,
+            max_marks: maxM,
+            passing_marks: passM,
+            is_optional: opt,
+          })),
+          { onConflict: 'class_id,subject_id' }
+        );
+      }
+    }
+
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
       action: 'UPDATE_SUBJECT',
       entityType: 'subject',
       entityId: id,
-      summary: `Updated subject "${updatedName}".`,
+      summary: `Updated subject "${nextName}".`,
       ipAddress: getClientIp(req),
     });
 
     res.json({ ok: true });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '';
-    if (msg.startsWith('VALIDATION:')) {
-      res.status(400).json({ error: msg.slice(11) });
-      return;
-    }
-    if (msg.includes('UNIQUE')) {
-      res.status(409).json({ error: 'Another subject already uses this code.' });
-      return;
-    }
-    console.error('Subject update error:', err);
-    res.status(500).json({ error: 'Failed to update subject.' });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to update subject.');
   }
 });
 
 // Archive if historical marks exist; delete only if completely unused
-adminPeopleRouter.delete('/subjects/:id', (req: AuthedRequest, res) => {
+adminPeopleRouter.delete('/subjects/:id', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid subject ID.' });
     return;
   }
   try {
-    const result = runTransaction((db) => {
-      const subj = db.prepare(`SELECT id, name FROM subjects WHERE id = ?`).get(id) as
-        | { id: number; name: string }
-        | undefined;
-      if (!subj) return null;
-
-      const marksCount = (
-        db.prepare(`SELECT COUNT(*) AS c FROM marks WHERE subject_id = ?`).get(id) as { c: number }
-      ).c;
-      const examSubjCount = (
-        db.prepare(`SELECT COUNT(*) AS c FROM examination_subjects WHERE subject_id = ?`).get(id) as {
-          c: number;
-        }
-      ).c;
-
-      if (marksCount > 0 || examSubjCount > 0) {
-        db.prepare(`UPDATE subjects SET is_archived = 1, updated_at = ? WHERE id = ?`).run(
-          new Date().toISOString(),
-          id
-        );
-        db.prepare(`UPDATE teacher_assignments SET is_active = 0 WHERE subject_id = ?`).run(id);
-        return { name: subj.name, archived: true, marksCount };
-      }
-
-      db.prepare(`DELETE FROM teacher_assignments WHERE subject_id = ?`).run(id);
-      db.prepare(`DELETE FROM class_subjects WHERE subject_id = ?`).run(id);
-      db.prepare(`DELETE FROM subjects WHERE id = ?`).run(id);
-      return { name: subj.name, archived: false, marksCount: 0 };
-    });
-
-    if (!result) {
+    const sb = getSupabase();
+    const { data: subj, error: sErr } = await sb
+      .from('subjects')
+      .select('id, name')
+      .eq('id', id)
+      .maybeSingle();
+    if (sErr) throw new SupabaseQueryError(sErr.message, sErr.code);
+    if (!subj) {
       res.status(404).json({ error: 'Subject not found.' });
       return;
     }
 
-    logActivity({
+    const [marksCount, examSubjCount] = await Promise.all([
+      countTable('marks', (q) => q.eq('subject_id', id)),
+      countTable('examination_subjects', (q) => q.eq('subject_id', id)),
+    ]);
+
+    let archived = false;
+    if (marksCount > 0 || examSubjCount > 0) {
+      archived = true;
+      await sb
+        .from('subjects')
+        .update({ is_archived: 1, updated_at: new Date().toISOString() })
+        .eq('id', id);
+      await sb.from('teacher_assignments').update({ is_active: 0 }).eq('subject_id', id);
+    } else {
+      await sb.from('teacher_assignments').delete().eq('subject_id', id);
+      await sb.from('class_subjects').delete().eq('subject_id', id);
+      await sb.from('subjects').delete().eq('id', id);
+    }
+
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
-      action: result.archived ? 'ARCHIVE_SUBJECT' : 'DELETE_SUBJECT',
+      action: archived ? 'ARCHIVE_SUBJECT' : 'DELETE_SUBJECT',
       entityType: 'subject',
       entityId: id,
-      summary: result.archived
-        ? `Archived subject "${result.name}" to preserve ${result.marksCount} historical mark record(s).`
-        : `Deleted unused subject "${result.name}".`,
+      summary: archived
+        ? `Archived subject "${subj.name}" to preserve ${marksCount} historical mark record(s).`
+        : `Deleted unused subject "${subj.name}".`,
       ipAddress: getClientIp(req),
     });
 
     res.json({
       ok: true,
-      archived: result.archived,
-      preservedMarksCount: result.marksCount,
+      archived,
+      preservedMarksCount: archived ? marksCount : 0,
     });
   } catch (err) {
-    console.error('Subject remove error:', err);
-    res.status(500).json({ error: 'Failed to remove subject.' });
+    handleRouteError(res, err, 'Failed to remove subject.');
   }
 });
 
 // ---------------------------------------------------------------------------
 // TEACHER & SUBJECTS (TEACHER-WISE ASSIGNMENT MANAGEMENT)
 // ---------------------------------------------------------------------------
-adminPeopleRouter.get('/teacher-assignments', (req, res) => {
+adminPeopleRouter.get('/teacher-assignments', async (req, res) => {
   try {
-    const db = getDb();
-    const sessionId = req.query.sessionId ? Number(req.query.sessionId) : getCurrentSessionId();
+    const sb = getSupabase();
+    const sessionId = req.query.sessionId ? Number(req.query.sessionId) : await getCurrentSessionId();
 
-    const teachers = db
-      .prepare(
-        `SELECT t.id, t.teacher_code, t.full_name, t.qualification, t.status, u.username
-         FROM teachers t
-         JOIN users u ON u.id = t.user_id
-         WHERE t.status != 'REMOVED'
-         ORDER BY t.id ASC`
-      )
-      .all() as Array<Record<string, unknown>>;
-
-    const rawAssignments = sessionId
-      ? (db
-          .prepare(
-            `SELECT
-              ta.id, ta.teacher_id, ta.subject_id, ta.class_id, ta.section_id, ta.academic_session_id,
-              s.name AS subject_name, s.code AS subject_code,
-              c.name AS class_name, c.numeric_order AS class_numeric_order,
-              sec.name AS section_name,
-              acs.name AS session_name
-             FROM teacher_assignments ta
-             JOIN subjects s ON s.id = ta.subject_id
-             JOIN classes c ON c.id = ta.class_id
-             LEFT JOIN sections sec ON sec.id = ta.section_id
-             JOIN academic_sessions acs ON acs.id = ta.academic_session_id
-             WHERE ta.is_active = 1 AND ta.academic_session_id = ?
-             ORDER BY ta.id ASC, c.numeric_order ASC, sec.name ASC`
+    const [teachers, users, rawAssignments, subjects, classes, sections, sessions] = await Promise.all([
+      fetchAllRows<{
+        id: number;
+        user_id: number;
+        teacher_code: string;
+        full_name: string;
+        qualification: string;
+        status: string;
+      }>((from, to) =>
+        sb
+          .from('teachers')
+          .select('id, user_id, teacher_code, full_name, qualification, status')
+          .neq('status', 'REMOVED')
+          .order('id', { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllRows<{ id: number; username: string }>((from, to) =>
+        sb.from('users').select('id, username').range(from, to)
+      ),
+      sessionId
+        ? fetchAllRows<Record<string, unknown>>((from, to) =>
+            sb
+              .from('teacher_assignments')
+              .select('*')
+              .eq('is_active', 1)
+              .eq('academic_session_id', sessionId)
+              .order('id', { ascending: true })
+              .range(from, to)
           )
-          .all(sessionId) as Array<Record<string, unknown>>)
-      : [];
+        : Promise.resolve([]),
+      fetchAllRows<{ id: number; name: string; code: string }>((from, to) =>
+        sb.from('subjects').select('id, name, code').range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string; numeric_order: number }>((from, to) =>
+        sb.from('classes').select('id, name, numeric_order').range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string }>((from, to) =>
+        sb.from('sections').select('id, name').range(from, to)
+      ),
+      fetchAllRows<{ id: number; name: string }>((from, to) =>
+        sb.from('academic_sessions').select('id, name').range(from, to)
+      ),
+    ]);
+
+    const userMap = new Map(users.map((u) => [Number(u.id), u.username]));
+    const subjMap = new Map(subjects.map((s) => [Number(s.id), s]));
+    const classMap = new Map(classes.map((c) => [Number(c.id), c]));
+    const secMap = new Map(sections.map((s) => [Number(s.id), s.name]));
+    const sessMap = new Map(sessions.map((s) => [Number(s.id), s.name]));
+
+    const enrichedAssignments = rawAssignments
+      .map((ta) => {
+        const sub = subjMap.get(Number(ta.subject_id));
+        const cls = classMap.get(Number(ta.class_id));
+        const secName = ta.section_id ? secMap.get(Number(ta.section_id)) ?? null : null;
+        return {
+          id: Number(ta.id),
+          teacher_id: Number(ta.teacher_id),
+          subject_id: Number(ta.subject_id),
+          class_id: Number(ta.class_id),
+          section_id: ta.section_id ? Number(ta.section_id) : null,
+          academic_session_id: Number(ta.academic_session_id),
+          subject_name: sub?.name ?? '',
+          subject_code: sub?.code ?? '',
+          class_name: cls?.name ?? '',
+          class_numeric_order: cls?.numeric_order ?? 999,
+          section_name: secName,
+          session_name: sessMap.get(Number(ta.academic_session_id)) ?? '',
+        };
+      })
+      .sort((a, b) => {
+        if (a.id !== b.id) return a.id - b.id;
+        if (a.class_numeric_order !== b.class_numeric_order) {
+          return a.class_numeric_order - b.class_numeric_order;
+        }
+        return (a.section_name || '').localeCompare(b.section_name || '');
+      });
 
     const byTeacher = new Map<number, Array<Record<string, unknown>>>();
-    for (const a of rawAssignments) {
+    for (const a of enrichedAssignments) {
       const tid = Number(a.teacher_id);
       const list = byTeacher.get(tid) ?? [];
       list.push(a);
@@ -2555,17 +3282,21 @@ adminPeopleRouter.get('/teacher-assignments', (req, res) => {
     res.json({
       sessionId,
       rows: teachers.map((t) => ({
-        ...t,
+        id: Number(t.id),
+        teacher_code: t.teacher_code,
+        full_name: t.full_name,
+        qualification: t.qualification,
+        status: t.status,
+        username: userMap.get(Number(t.user_id)) ?? '',
         assignments: byTeacher.get(Number(t.id)) ?? [],
       })),
     });
   } catch (err) {
-    console.error('Teacher assignments fetch error:', err);
-    res.status(500).json({ error: 'Failed to load teacher subject assignments.' });
+    handleRouteError(res, err, 'Failed to load teacher subject assignments.');
   }
 });
 
-adminPeopleRouter.post('/teacher-assignments', (req: AuthedRequest, res) => {
+adminPeopleRouter.post('/teacher-assignments', async (req: AuthedRequest, res) => {
   const { teacherId, subjectId, classId, classIds, sectionId, academicSessionId } = req.body ?? {};
   const tid = Number(teacherId);
   const subId = Number(subjectId);
@@ -2581,113 +3312,135 @@ adminPeopleRouter.post('/teacher-assignments', (req: AuthedRequest, res) => {
       ? [Number(classId)]
       : [];
   const secId = rawClassIds.length === 1 && sectionId ? Number(sectionId) : null;
-  const sessId = academicSessionId ? Number(academicSessionId) : getCurrentSessionId();
-
-  if (!Number.isInteger(tid) || !Number.isInteger(subId) || rawClassIds.length === 0 || !sessId) {
-    res.status(400).json({ error: 'Teacher, subject, at least one class, and academic session are required.' });
-    return;
-  }
 
   try {
-    const result = runTransaction((db) => {
-      const subj = db
-        .prepare(`SELECT default_max_marks, default_passing_marks, is_optional FROM subjects WHERE id = ?`)
-        .get(subId) as
-        | { default_max_marks: number; default_passing_marks: number; is_optional: number }
-        | undefined;
+    const sb = getSupabase();
+    const sessId = academicSessionId ? Number(academicSessionId) : await getCurrentSessionId();
 
-      const createdIds: number[] = [];
-      let skipped = 0;
+    if (!Number.isInteger(tid) || !Number.isInteger(subId) || rawClassIds.length === 0 || !sessId) {
+      res.status(400).json({
+        error: 'Teacher, subject, at least one class, and academic session are required.',
+      });
+      return;
+    }
 
-      for (const cid of rawClassIds) {
-        if (secId !== null) {
-          const secOk = db
-            .prepare(`SELECT 1 FROM sections WHERE id = ? AND class_id = ?`)
-            .get(secId, cid);
-          if (!secOk) throw new Error('SECTION_MISMATCH');
+    const { data: subj } = await sb
+      .from('subjects')
+      .select('default_max_marks, default_passing_marks, is_optional')
+      .eq('id', subId)
+      .maybeSingle();
+
+    const createdIds: number[] = [];
+    let skipped = 0;
+
+    for (const cid of rawClassIds) {
+      if (secId !== null) {
+        const { data: secOk } = await sb
+          .from('sections')
+          .select('id')
+          .eq('id', secId)
+          .eq('class_id', cid)
+          .maybeSingle();
+        if (!secOk) {
+          res.status(400).json({ error: 'Selected section does not belong to the chosen class.' });
+          return;
         }
+      }
 
-        const existing =
-          secId === null
-            ? db
-                .prepare(
-                  `SELECT id FROM teacher_assignments
-                   WHERE teacher_id = ? AND subject_id = ? AND class_id = ? AND section_id IS NULL AND academic_session_id = ? AND is_active = 1`
-                )
-                .get(tid, subId, cid, sessId)
-            : db
-                .prepare(
-                  `SELECT id FROM teacher_assignments
-                   WHERE teacher_id = ? AND subject_id = ? AND class_id = ? AND section_id = ? AND academic_session_id = ? AND is_active = 1`
-                )
-                .get(tid, subId, cid, secId, sessId);
+      let existQ = sb
+        .from('teacher_assignments')
+        .select('id')
+        .eq('teacher_id', tid)
+        .eq('subject_id', subId)
+        .eq('class_id', cid)
+        .eq('academic_session_id', sessId)
+        .eq('is_active', 1);
+      existQ = secId === null ? existQ.is('section_id', null) : existQ.eq('section_id', secId);
+      const { data: existing } = await existQ.maybeSingle();
 
-        if (existing) {
+      if (existing) {
+        if (rawClassIds.length === 1) {
+          res.status(409).json({
+            error: 'This teacher is already assigned to that subject and class in this session.',
+          });
+          return;
+        }
+        skipped += 1;
+        continue;
+      }
+
+      const { data: inserted, error: insErr } = await sb
+        .from('teacher_assignments')
+        .insert({
+          teacher_id: tid,
+          subject_id: subId,
+          class_id: cid,
+          section_id: secId,
+          academic_session_id: sessId,
+          is_active: 1,
+        })
+        .select('id')
+        .single();
+
+      if (insErr) {
+        if (isPgUniqueError(insErr)) {
           if (rawClassIds.length === 1) {
-            throw new Error('UNIQUE_ASSIGNMENT');
+            res.status(409).json({
+              error: 'This teacher is already assigned to that subject and class in this session.',
+            });
+            return;
           }
           skipped += 1;
           continue;
         }
-
-        const info = db
-          .prepare(
-            `INSERT INTO teacher_assignments (teacher_id, subject_id, class_id, section_id, academic_session_id, is_active)
-             VALUES (?, ?, ?, ?, ?, 1)`
-          )
-          .run(tid, subId, cid, secId, sessId);
-        createdIds.push(Number(info.lastInsertRowid));
-
-        if (subj) {
-          db.prepare(
-            `INSERT OR IGNORE INTO class_subjects (class_id, subject_id, max_marks, passing_marks, is_optional)
-             VALUES (?, ?, ?, ?, ?)`
-          ).run(cid, subId, subj.default_max_marks, subj.default_passing_marks, subj.is_optional);
-        }
+        throw new SupabaseQueryError(insErr.message, insErr.code);
       }
 
-      return { createdIds, skipped };
-    });
+      createdIds.push(Number(inserted.id));
 
-    if (result.createdIds.length === 0) {
+      if (subj) {
+        await sb.from('class_subjects').upsert(
+          {
+            class_id: cid,
+            subject_id: subId,
+            max_marks: subj.default_max_marks,
+            passing_marks: subj.default_passing_marks,
+            is_optional: subj.is_optional,
+          },
+          { onConflict: 'class_id,subject_id', ignoreDuplicates: true }
+        );
+      }
+    }
+
+    if (createdIds.length === 0) {
       res.status(409).json({
         error: 'This teacher is already assigned to the selected subject and class(es) in this session.',
       });
       return;
     }
 
-    logActivity({
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
       action: 'ASSIGN_TEACHER_SUBJECT',
       entityType: 'teacher_assignment',
-      entityId: result.createdIds[0],
-      summary: `Assigned subject #${subId} across ${result.createdIds.length} class(es) to teacher #${tid}.`,
+      entityId: createdIds[0],
+      summary: `Assigned subject #${subId} across ${createdIds.length} class(es) to teacher #${tid}.`,
       ipAddress: getClientIp(req),
     });
 
     res.status(201).json({
-      id: result.createdIds[0],
-      createdCount: result.createdIds.length,
-      skippedCount: result.skipped,
+      id: createdIds[0],
+      createdCount: createdIds.length,
+      skippedCount: skipped,
     });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '';
-    if (msg === 'SECTION_MISMATCH') {
-      res.status(400).json({ error: 'Selected section does not belong to the chosen class.' });
-      return;
-    }
-    if (msg === 'UNIQUE_ASSIGNMENT' || msg.includes('UNIQUE')) {
-      res.status(409).json({ error: 'This teacher is already assigned to that subject and class in this session.' });
-      return;
-    }
-    console.error('Assign teacher error:', err);
-    res.status(500).json({ error: 'Failed to save teacher assignment.' });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to save teacher assignment.');
   }
 });
 
-adminPeopleRouter.put('/teacher-assignments/:id', (req: AuthedRequest, res) => {
+adminPeopleRouter.put('/teacher-assignments/:id', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   const { subjectId, classId, sectionId } = req.body ?? {};
   const subId = Number(subjectId);
@@ -2698,24 +3451,49 @@ adminPeopleRouter.put('/teacher-assignments/:id', (req: AuthedRequest, res) => {
     return;
   }
   try {
-    const db = getDb();
-    const existing = db.prepare(`SELECT * FROM teacher_assignments WHERE id = ?`).get(id);
+    const sb = getSupabase();
+    const { data: existing, error: exErr } = await sb
+      .from('teacher_assignments')
+      .select('id')
+      .eq('id', id)
+      .maybeSingle();
+    if (exErr) throw new SupabaseQueryError(exErr.message, exErr.code);
     if (!existing) {
       res.status(404).json({ error: 'Assignment not found.' });
       return;
     }
+
     if (secId !== null) {
-      const secOk = db.prepare(`SELECT 1 FROM sections WHERE id = ? AND class_id = ?`).get(secId, cid);
+      const { data: secOk } = await sb
+        .from('sections')
+        .select('id')
+        .eq('id', secId)
+        .eq('class_id', cid)
+        .maybeSingle();
       if (!secOk) {
         res.status(400).json({ error: 'Selected section does not belong to the chosen class.' });
         return;
       }
     }
-    db.prepare(
-      `UPDATE teacher_assignments SET subject_id = ?, class_id = ?, section_id = ? WHERE id = ?`
-    ).run(subId, cid, secId, id);
 
-    logActivity({
+    const { error: updErr } = await sb
+      .from('teacher_assignments')
+      .update({
+        subject_id: subId,
+        class_id: cid,
+        section_id: secId,
+      })
+      .eq('id', id);
+
+    if (updErr) {
+      if (isPgUniqueError(updErr)) {
+        res.status(409).json({ error: 'Duplicate assignment already exists for this teacher.' });
+        return;
+      }
+      throw new SupabaseQueryError(updErr.message, updErr.code);
+    }
+
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
@@ -2727,27 +3505,26 @@ adminPeopleRouter.put('/teacher-assignments/:id', (req: AuthedRequest, res) => {
     });
 
     res.json({ ok: true });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '';
-    if (msg.includes('UNIQUE')) {
-      res.status(409).json({ error: 'Duplicate assignment already exists for this teacher.' });
-      return;
-    }
-    console.error('Assignment update error:', err);
-    res.status(500).json({ error: 'Failed to update assignment.' });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to update assignment.');
   }
 });
 
-adminPeopleRouter.delete('/teacher-assignments/:id', (req: AuthedRequest, res) => {
+adminPeopleRouter.delete('/teacher-assignments/:id', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid assignment ID.' });
     return;
   }
   try {
-    const db = getDb();
-    db.prepare(`UPDATE teacher_assignments SET is_active = 0 WHERE id = ?`).run(id);
-    logActivity({
+    const sb = getSupabase();
+    const { error } = await sb
+      .from('teacher_assignments')
+      .update({ is_active: 0 })
+      .eq('id', id);
+    if (error) throw new SupabaseQueryError(error.message, error.code);
+
+    await logActivity({
       actorUserId: req.auth!.userId,
       actorUsername: req.auth!.username,
       actorRole: req.auth!.role,
@@ -2759,7 +3536,6 @@ adminPeopleRouter.delete('/teacher-assignments/:id', (req: AuthedRequest, res) =
     });
     res.json({ ok: true });
   } catch (err) {
-    console.error('Assignment delete error:', err);
-    res.status(500).json({ error: 'Failed to remove assignment.' });
+    handleRouteError(res, err, 'Failed to remove assignment.');
   }
 });
