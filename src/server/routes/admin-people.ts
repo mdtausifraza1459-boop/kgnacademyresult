@@ -1392,13 +1392,15 @@ adminPeopleRouter.post('/students/import/csv', async (req: AuthedRequest, res) =
         continue;
       }
 
-      const username =
-        rawUsername || pickUniqueStudentUsername(fullName, admissionNumber, takenLower);
-      const password =
+      const username = (
+        rawUsername || pickUniqueStudentUsername(fullName, admissionNumber, takenLower)
+      ).toLowerCase();
+      const rawOrDefaultPass =
         !rawPassword ||
         rawPassword.toLowerCase() === admissionNumber.trim().toLowerCase()
           ? buildDefaultStudentPassword(admissionNumber)
           : rawPassword;
+      const password = rawOrDefaultPass.toLowerCase();
 
       if (rawUsername) {
         const uErr = validateUsername(username);
@@ -1655,12 +1657,13 @@ adminPeopleRouter.post('/students', async (req: AuthedRequest, res) => {
 
   const cleanName = typeof fullName === 'string' ? fullName.trim() : '';
   const cleanAdm = typeof admissionNumber === 'string' ? admissionNumber.trim() : '';
-  const rawUser = typeof username === 'string' ? username.trim() : '';
+  const rawUser = typeof username === 'string' ? username.trim().toLowerCase() : '';
   const shouldAutoResolveUser = !rawUser || autoUsername === true;
-  const cleanPass =
+  const cleanPass = (
     typeof password === 'string' && password.length > 0
       ? password
-      : buildDefaultStudentPassword(cleanAdm);
+      : buildDefaultStudentPassword(cleanAdm)
+  ).toLowerCase();
   const cid = Number(classId);
   const sid = sectionId ? Number(sectionId) : null;
   const parsedRoll =
@@ -1746,9 +1749,11 @@ adminPeopleRouter.post('/students', async (req: AuthedRequest, res) => {
       roll = (maxRows?.[0]?.roll_number ? Number(maxRows[0].roll_number) : 0) + 1;
     }
 
-    const cleanUser = shouldAutoResolveUser
-      ? await resolveUniqueStudentUsername(sb, cleanName, cleanAdm)
-      : rawUser;
+    const cleanUser = (
+      shouldAutoResolveUser
+        ? await resolveUniqueStudentUsername(sb, cleanName, cleanAdm)
+        : rawUser
+    ).toLowerCase();
 
     const uErr = validateUsername(cleanUser);
     if (uErr) {
@@ -1952,7 +1957,8 @@ adminPeopleRouter.put('/students/:id', async (req: AuthedRequest, res) => {
     const userId = Number(existing.user_id);
 
     if (typeof username === 'string' && username.trim()) {
-      const uErr = validateUsername(username.trim());
+      const normalizedUsername = username.trim().toLowerCase();
+      const uErr = validateUsername(normalizedUsername);
       if (uErr) {
         res.status(400).json({ error: uErr });
         return;
@@ -1960,7 +1966,7 @@ adminPeopleRouter.put('/students/:id', async (req: AuthedRequest, res) => {
       const { error: uUpdErr } = await sb
         .from('users')
         .update({
-          username: username.trim(),
+          username: normalizedUsername,
           full_name: cleanName,
           is_active: nextStatus === 'ACTIVE' ? 1 : 0,
           updated_at: nowIso,

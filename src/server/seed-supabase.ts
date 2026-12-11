@@ -255,7 +255,7 @@ export async function ensureSupabaseSeeded(): Promise<void> {
 async function runSeed(): Promise<void> {
   const sb = getSupabase();
 
-  // Check if roles table exists & fast-path check if seeding and v3/v4 credentials migration already completed
+  // Check if roles table exists & fast-path check if seeding and v3/v4/v5 credentials migrations already completed
   const { data: settingsRows, error: settingErr } = await sb
     .from('school_settings')
     .select('key, value')
@@ -263,6 +263,7 @@ async function runSeed(): Promise<void> {
       'students_roster_seeded_v2',
       'students_credentials_v3',
       'students_credentials_v4',
+      'students_credentials_v5',
     ]);
 
   if (settingErr) {
@@ -273,8 +274,9 @@ async function runSeed(): Promise<void> {
   const v2Seeded = settingsMap.get('students_roster_seeded_v2') === '1';
   const v3Creds = settingsMap.get('students_credentials_v3') === '1';
   const v4Creds = settingsMap.get('students_credentials_v4') === '1';
+  const v5Creds = settingsMap.get('students_credentials_v5') === '1';
 
-  if (v2Seeded && v3Creds && v4Creds) {
+  if (v2Seeded && v3Creds && v4Creds && v5Creds) {
     seedCompleted = true;
     return;
   }
@@ -284,6 +286,9 @@ async function runSeed(): Promise<void> {
   }
   if (v2Seeded && !v4Creds) {
     await migrateDuplicateNameOnlyUsernamesV4(sb);
+  }
+  if (v2Seeded && !v5Creds) {
+    await migrateStudentUsernamesLowerV5(sb);
   }
   if (v2Seeded) {
     seedCompleted = true;
@@ -812,6 +817,11 @@ async function runSeed(): Promise<void> {
         value: '1',
         updated_at: nowIso,
       },
+      {
+        key: 'students_credentials_v5',
+        value: '1',
+        updated_at: nowIso,
+      },
     ],
     { onConflict: 'key' }
   );
@@ -1019,6 +1029,62 @@ async function migrateDuplicateNameOnlyUsernamesV4(
   await sb.from('school_settings').upsert(
     {
       key: 'students_credentials_v4',
+      value: '1',
+      updated_at: nowIso,
+    },
+    { onConflict: 'key' }
+  );
+}
+
+async function migrateStudentUsernamesLowerV5(
+  sb: ReturnType<typeof getSupabase>
+): Promise<void> {
+  const { data: studentRole } = await sb
+    .from('roles')
+    .select('id')
+    .eq('code', 'STUDENT')
+    .maybeSingle();
+
+  const studentRoleId = studentRole ? Number(studentRole.id) : null;
+  if (!studentRoleId) return;
+
+  const studentUsers = await fetchAllRows<{
+    id: number;
+    username: string;
+  }>((from, to) =>
+    sb.from('users').select('id, username').eq('role_id', studentRoleId).range(from, to)
+  );
+
+  const nowIso = new Date().toISOString();
+  const toLowerUpdate = studentUsers.filter((u) => {
+    const raw = String(u.username || '');
+    return raw !== raw.toLowerCase();
+  });
+
+  const BATCH = 20;
+  for (let i = 0; i < toLowerUpdate.length; i += BATCH) {
+    const chunk = toLowerUpdate.slice(i, i + BATCH);
+    const results = await Promise.all(
+      chunk.map((item) =>
+        sb
+          .from('users')
+          .update({
+            username: String(item.username).toLowerCase(),
+            updated_at: nowIso,
+          })
+          .eq('id', item.id)
+      )
+    );
+    for (const r of results) {
+      if (r.error) {
+        throw new SupabaseQueryError(r.error.message, r.error.code);
+      }
+    }
+  }
+
+  await sb.from('school_settings').upsert(
+    {
+      key: 'students_credentials_v5',
       value: '1',
       updated_at: nowIso,
     },

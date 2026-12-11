@@ -452,8 +452,8 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
               Check, Print &amp; Download Your Result
             </h2>
             <p className="mt-2 text-xs sm:text-sm text-slate-600">
-              Students can sign in directly below using their first-name username (e.g.,{' '}
-              <span className="font-mono font-semibold text-[#0B2239]">Dilshad</span>) and password
+              Students can sign in directly below using their lowercase first-name username (e.g.,{' '}
+              <span className="font-mono font-semibold text-[#0B2239]">dilshad</span>) and password
               (<span className="font-mono font-semibold text-[#0B2239]">kgn + Admission No.</span>,
               e.g., <span className="font-mono font-semibold text-[#0B2239]">kgn160</span>) to open
               their dashboard, results, and printable report cards.
@@ -496,7 +496,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
                   required
                   value={studentIdInput}
                   onChange={(e) => setStudentIdInput(e.target.value)}
-                  placeholder="e.g., Dilshad"
+                  placeholder="e.g., dilshad"
                   autoComplete="username"
                   className={inputClass}
                 />

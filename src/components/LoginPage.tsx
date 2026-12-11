@@ -73,11 +73,11 @@ const ROLE_TABS: Array<{
     badge: 'Student Login',
     hint: 'Separate student portal for profile, exam results, and printable report cards.',
     fieldLabel: 'Student Username (First Name)',
-    placeholder: 'e.g., Dilshad',
+    placeholder: 'e.g., dilshad',
     inputType: 'text',
     autoComplete: 'username',
     footerNote:
-      'Use your first name username (e.g., Dilshad) and password kgn + Admission No. (e.g., kgn160). Change password anytime in My Profile.',
+      'Use your lowercase first name username (e.g., dilshad) and password kgn + Admission No. (e.g., kgn160). Change password anytime in My Profile.',
     icon: UserCircle,
   },
 ];

@@ -139,7 +139,7 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
     setUsernameEdited(true);
     setForm((prev) => ({
       ...prev,
-      username: value,
+      username: value.toLowerCase(),
     }));
   };
 
@@ -191,12 +191,15 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
       return;
     }
 
-    const finalUsername =
+    const finalUsername = (
       form.username.trim() ||
-      buildStudentUsernameCandidate(form.fullName, form.admissionNumber);
-    const finalPassword = autoDefaultPassword
-      ? buildDefaultStudentPassword(form.admissionNumber)
-      : form.password;
+      buildStudentUsernameCandidate(form.fullName, form.admissionNumber)
+    ).toLowerCase();
+    const finalPassword = (
+      autoDefaultPassword
+        ? buildDefaultStudentPassword(form.admissionNumber)
+        : form.password
+    ).toLowerCase();
 
     if (!finalUsername || finalUsername.length < 3) {
       setErrorMsg('Login username must be at least 3 characters.');
@@ -702,7 +705,7 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
                     4. Automatic Student Dashboard Account
                   </h3>
                   <span className="text-[11px] text-slate-500">
-                    Auto-format: <span className="font-mono text-slate-700">First Name</span> (e.g., Dilshad) · Password:{' '}
+                    Auto-format (lowercase): <span className="font-mono text-slate-700">first name</span> (e.g., dilshad) · Password:{' '}
                     <span className="font-mono text-slate-700">kgn&lt;admNo&gt;</span> (e.g., kgn160)
                   </span>
                 </div>
@@ -711,7 +714,7 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
                       <label htmlFor="adm-username" className="text-xs font-medium text-slate-700">
-                        Student Username *
+                        Student Username * (small letters)
                       </label>
                       {usernameEdited && (
                         <button
@@ -738,15 +741,15 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
                       required
                       value={form.username}
                       onChange={(e) => handleUsernameChange(e.target.value)}
-                      placeholder="e.g., Dilshad"
-                      className={`${inputClass} font-mono bg-white focus:border-[#15803D] focus:ring-[#15803D]/20`}
+                      placeholder="e.g., dilshad"
+                      className={`${inputClass} font-mono lowercase bg-white focus:border-[#15803D] focus:ring-[#15803D]/20`}
                     />
                   </div>
 
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
                       <label htmlFor="adm-password" className="text-xs font-medium text-slate-700">
-                        Initial Password *
+                        Initial Password * (small letters)
                       </label>
                       <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
                         <input
@@ -779,9 +782,11 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
                             ? buildDefaultStudentPassword(form.admissionNumber)
                             : form.password
                         }
-                        onChange={(e) => setForm({ ...form, password: e.target.value })}
+                        onChange={(e) =>
+                          setForm({ ...form, password: e.target.value.toLowerCase() })
+                        }
                         placeholder="e.g., kgn160"
-                        className={`${inputClass} font-mono bg-white pr-10 focus:border-[#15803D] focus:ring-[#15803D]/20`}
+                        className={`${inputClass} font-mono lowercase bg-white pr-10 focus:border-[#15803D] focus:ring-[#15803D]/20`}
                       />
                       <button
                         type="button"

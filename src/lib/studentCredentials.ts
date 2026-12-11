@@ -1,8 +1,3 @@
-function toTitleCaseToken(token: string): string {
-  if (!token) return '';
-  return token.charAt(0).toUpperCase() + token.slice(1).toLowerCase();
-}
-
 export function normalizeAdmissionSlug(admissionNumber: string): string {
   const cleaned = admissionNumber.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
   if (cleaned) return cleaned;
@@ -10,30 +5,29 @@ export function normalizeAdmissionSlug(admissionNumber: string): string {
 }
 
 /**
- * Default student portal password: "kgn" + cleaned admission number
- * (e.g., admission no. "160" -> "kgn160", "1" -> "kgn1").
+ * Default student portal password: all lowercase "kgn" + cleaned admission number
+ * (e.g., admission no. "160" -> "kgn160", "TEMP-1" -> "kgntemp1").
  */
 export function buildDefaultStudentPassword(admissionNumber: string): string {
   const slug = normalizeAdmissionSlug(admissionNumber);
   if (!slug) return '';
-  return slug.startsWith('kgn') ? slug : `kgn${slug}`;
+  return (slug.startsWith('kgn') ? slug : `kgn${slug}`).toLowerCase();
 }
 
 /**
- * Extracts clean alphabetic/alphanumeric name tokens from the student's full name.
+ * Extracts clean lowercase alphanumeric name tokens from the student's full name.
  */
 function getNameTokens(fullName: string): string[] {
   return fullName
     .trim()
     .split(/\s+/)
-    .map((w) => w.replace(/[^a-zA-Z0-9]/g, ''))
-    .filter(Boolean)
-    .map(toTitleCaseToken);
+    .map((w) => w.replace(/[^a-zA-Z0-9]/g, '').toLowerCase())
+    .filter(Boolean);
 }
 
 /**
- * Builds the primary student username candidate strictly from the student's name only
- * (e.g., "Dilshad Ansari" -> "Dilshad"; "MD ALISHAN" -> "MdAlishan"; "" -> "").
+ * Builds the primary student username candidate strictly in lowercase from the student's name only
+ * (e.g., "DILSHAD ANSARI" -> "dilshad"; "MD ALISHAN" -> "mdalishan"; "" -> "").
  */
 export function buildStudentUsernameCandidate(
   fullName: string,
@@ -56,13 +50,13 @@ export function buildStudentUsernameCandidate(
     base = `${base}${admSlug || 'std'}`;
   }
 
-  return base.slice(0, 40);
+  return base.slice(0, 40).toLowerCase();
 }
 
 /**
- * Deterministically picks a unique name-based username (case-insensitive) and registers it:
- * 1) First name only (e.g., "Dilshad")
- * 2) Full name without spaces (e.g., "AaliyaPraween") if first name is already taken
+ * Deterministically picks a unique lowercase name-based username and registers it:
+ * 1) First name only (e.g., "dilshad")
+ * 2) Full name without spaces (e.g., "aaliyapraween") if first name is already taken
  * 3) Name + admission number only if full name is also taken
  */
 export function pickUniqueStudentUsername(
@@ -71,17 +65,19 @@ export function pickUniqueStudentUsername(
   takenLowerSet: Set<string>
 ): string {
   const words = getNameTokens(fullName);
-  const firstCandidate = buildStudentUsernameCandidate(fullName, admissionNumber) || 'student';
+  const firstCandidate = (
+    buildStudentUsernameCandidate(fullName, admissionNumber) || 'student'
+  ).toLowerCase();
 
-  if (!takenLowerSet.has(firstCandidate.toLowerCase())) {
-    takenLowerSet.add(firstCandidate.toLowerCase());
+  if (!takenLowerSet.has(firstCandidate)) {
+    takenLowerSet.add(firstCandidate);
     return firstCandidate;
   }
 
   if (words.length > 1) {
-    const fullJoined = words.join('').slice(0, 40);
-    if (fullJoined.length >= 3 && !takenLowerSet.has(fullJoined.toLowerCase())) {
-      takenLowerSet.add(fullJoined.toLowerCase());
+    const fullJoined = words.join('').slice(0, 40).toLowerCase();
+    if (fullJoined.length >= 3 && !takenLowerSet.has(fullJoined)) {
+      takenLowerSet.add(fullJoined);
       return fullJoined;
     }
   }
@@ -89,9 +85,9 @@ export function pickUniqueStudentUsername(
   const admSlug = normalizeAdmissionSlug(admissionNumber);
   if (admSlug) {
     const maxBaseLen = Math.max(3, 40 - admSlug.length);
-    const withAdm = `${firstCandidate.slice(0, maxBaseLen)}${admSlug}`;
-    if (!takenLowerSet.has(withAdm.toLowerCase())) {
-      takenLowerSet.add(withAdm.toLowerCase());
+    const withAdm = `${firstCandidate.slice(0, maxBaseLen)}${admSlug}`.toLowerCase();
+    if (!takenLowerSet.has(withAdm)) {
+      takenLowerSet.add(withAdm);
       return withAdm;
     }
   }
@@ -99,15 +95,15 @@ export function pickUniqueStudentUsername(
   let seq = 2;
   while (seq < 10000) {
     const suffix = `_${seq}`;
-    const candidate = `${firstCandidate.slice(0, Math.max(3, 40 - suffix.length))}${suffix}`;
-    if (!takenLowerSet.has(candidate.toLowerCase())) {
-      takenLowerSet.add(candidate.toLowerCase());
+    const candidate = `${firstCandidate.slice(0, Math.max(3, 40 - suffix.length))}${suffix}`.toLowerCase();
+    if (!takenLowerSet.has(candidate)) {
+      takenLowerSet.add(candidate);
       return candidate;
     }
     seq += 1;
   }
 
-  const fallback = `student_${Date.now()}`.slice(0, 40);
-  takenLowerSet.add(fallback.toLowerCase());
+  const fallback = `student_${Date.now()}`.slice(0, 40).toLowerCase();
+  takenLowerSet.add(fallback);
   return fallback;
 }
