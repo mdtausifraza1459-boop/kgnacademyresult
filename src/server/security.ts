@@ -86,6 +86,32 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   return crypto.timingSafeEqual(actualBuf, expectedBuf);
 }
 
+export async function verifyPasswordAsync(password: string, storedHash: string): Promise<boolean> {
+  if (!storedHash || !storedHash.startsWith('scrypt:')) {
+    return false;
+  }
+  const parts = storedHash.split(':');
+  if (parts.length !== 3) {
+    return false;
+  }
+  const salt = parts[1];
+  const expectedHex = parts[2];
+  if (!salt || !expectedHex) {
+    return false;
+  }
+  const expectedBuf = Buffer.from(expectedHex, 'hex');
+  const actualBuf = await new Promise<Buffer>((resolve, reject) => {
+    crypto.scrypt(password, salt, expectedBuf.length, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey);
+    });
+  });
+  if (actualBuf.length !== expectedBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(actualBuf, expectedBuf);
+}
+
 export function safeStringEqual(a: string, b: string): boolean {
   const aBuf = Buffer.from(a, 'utf8');
   const bBuf = Buffer.from(b, 'utf8');

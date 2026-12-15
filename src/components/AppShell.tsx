@@ -33,6 +33,7 @@ export const ADMIN_NAV: NavItem[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, group: 'Overview' },
   { id: 'admission-form', label: 'Student Admission Form', icon: UserPlus, group: 'Directory' },
   { id: 'students', label: 'Students', icon: Users, group: 'Directory' },
+  { id: 'student-credentials', label: 'User & Pass', icon: KeyRound, group: 'Directory' },
   { id: 'teachers', label: 'Teachers', icon: GraduationCap, group: 'Directory' },
   { id: 'teacher-subjects', label: 'Teacher & Subjects', icon: Link2, group: 'Academics' },
   { id: 'classes', label: 'Classes & Sessions', icon: Building2, group: 'Academics' },

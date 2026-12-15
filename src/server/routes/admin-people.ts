@@ -21,6 +21,7 @@ import {
   revokeUserSessions,
   validatePasswordStrength,
   validateUsername,
+  verifyPasswordAsync,
 } from '../security.ts';
 import type { AuthedRequest } from '../security.ts';
 import { deleteMediaFile, saveBase64Image } from '../media.ts';
@@ -1303,6 +1304,285 @@ adminPeopleRouter.get('/students/export/csv', async (req, res) => {
   }
 });
 
+const defaultPasswordVerifyCache = new Map<
+  number,
+  { hash: string; defaultPass: string; matchesDefault: boolean }
+>();
+
+async function isStudentUsingDefaultPassword(
+  userId: number,
+  passwordHash: string,
+  defaultPass: string
+): Promise<boolean> {
+  if (!passwordHash || !passwordHash.startsWith('scrypt:') || !defaultPass) {
+    return false;
+  }
+  const cached = defaultPasswordVerifyCache.get(userId);
+  if (cached && cached.hash === passwordHash && cached.defaultPass === defaultPass) {
+    return cached.matchesDefault;
+  }
+  const matches = await verifyPasswordAsync(defaultPass, passwordHash);
+  defaultPasswordVerifyCache.set(userId, {
+    hash: passwordHash,
+    defaultPass,
+    matchesDefault: matches,
+  });
+  return matches;
+}
+
+async function buildStudentCredentialsRows(filters: {
+  search?: string;
+  classId?: number | null;
+  status?: string;
+}) {
+  const sb = getSupabase();
+  const [students, users, classes, sections, photos] = await Promise.all([
+    fetchAllRows<{
+      id: number;
+      student_code: string;
+      user_id: number;
+      full_name: string;
+      admission_number: string;
+      current_class_id: number | null;
+      current_section_id: number | null;
+      current_roll_number: number | null;
+      status: string;
+    }>((from, to) =>
+      sb
+        .from('students')
+        .select(
+          'id, student_code, user_id, full_name, admission_number, current_class_id, current_section_id, current_roll_number, status'
+        )
+        .range(from, to)
+    ),
+    fetchAllRows<{
+      id: number;
+      username: string;
+      password_hash: string;
+      is_active: number;
+      must_change_password: number;
+      last_login_at: string | null;
+    }>((from, to) =>
+      sb
+        .from('users')
+        .select('id, username, password_hash, is_active, must_change_password, last_login_at')
+        .range(from, to)
+    ),
+    fetchAllRows<{ id: number; name: string; numeric_order: number }>((from, to) =>
+      sb.from('classes').select('id, name, numeric_order').range(from, to)
+    ),
+    fetchAllRows<{ id: number; name: string }>((from, to) =>
+      sb.from('sections').select('id, name').range(from, to)
+    ),
+    fetchAllRows<{ student_id: number }>((from, to) =>
+      sb.from('student_photographs').select('student_id').range(from, to)
+    ),
+  ]);
+
+  const userMap = new Map(users.map((u) => [Number(u.id), u]));
+  const classMap = new Map(classes.map((c) => [Number(c.id), c]));
+  const sectionMap = new Map(sections.map((s) => [Number(s.id), s.name]));
+  const photoSet = new Set(photos.map((p) => Number(p.student_id)));
+
+  const search = (filters.search || '').trim().toLowerCase();
+  const classId = filters.classId && Number.isInteger(filters.classId) ? filters.classId : null;
+  const status = (filters.status || '').trim().toUpperCase();
+
+  const preliminary = students
+    .map((st) => {
+      const u = userMap.get(Number(st.user_id));
+      if (!u) return null;
+      const cid = st.current_class_id ? Number(st.current_class_id) : null;
+      const secId = st.current_section_id ? Number(st.current_section_id) : null;
+      const cls = cid ? classMap.get(cid) : undefined;
+      return {
+        st,
+        u,
+        cid,
+        secId,
+        cls,
+        class_name: cls?.name ?? null,
+        section_name: secId ? (sectionMap.get(secId) ?? null) : null,
+        class_order: cls?.numeric_order ?? 999,
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null)
+    .filter((item) => {
+      if (classId && item.cid !== classId) return false;
+      if (status && ['ACTIVE', 'INACTIVE', 'ALUMNI'].includes(status) && item.st.status !== status) {
+        return false;
+      }
+      if (search) {
+        const hay = [
+          item.st.full_name,
+          item.st.admission_number,
+          item.u.username,
+          item.st.student_code,
+          item.class_name ?? '',
+          item.st.current_roll_number !== null ? String(item.st.current_roll_number) : '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+
+  preliminary.sort((a, b) => {
+    if (a.class_order !== b.class_order) return a.class_order - b.class_order;
+    const secCmp = (a.section_name || '').localeCompare(b.section_name || '');
+    if (secCmp !== 0) return secCmp;
+    const rollA = a.st.current_roll_number ?? 999999;
+    const rollB = b.st.current_roll_number ?? 999999;
+    if (rollA !== rollB) return rollA - rollB;
+    return a.st.full_name.localeCompare(b.st.full_name);
+  });
+
+  const BATCH = 20;
+  const rows: Array<{
+    id: number;
+    user_id: number;
+    student_code: string;
+    full_name: string;
+    admission_number: string;
+    class_id: number | null;
+    class_name: string | null;
+    section_name: string | null;
+    current_roll_number: number | null;
+    status: string;
+    account_active: number;
+    has_photo: number;
+    username: string;
+    default_password: string;
+    password_display: string | null;
+    password_status: 'DEFAULT' | 'CUSTOM_CHANGED' | 'PENDING';
+    last_login_at: string | null;
+  }> = [];
+
+  for (let i = 0; i < preliminary.length; i += BATCH) {
+    const slice = preliminary.slice(i, i + BATCH);
+    const verified = await Promise.all(
+      slice.map(async (item) => {
+        const defaultPass = (
+          buildDefaultStudentPassword(String(item.st.admission_number || '')) || 'kgn123'
+        ).toLowerCase();
+        const hash = String(item.u.password_hash || '');
+        if (!hash.startsWith('scrypt:')) {
+          return { item, defaultPass, passwordStatus: 'PENDING' as const, passwordDisplay: null };
+        }
+        const matchesDefault = await isStudentUsingDefaultPassword(
+          Number(item.u.id),
+          hash,
+          defaultPass
+        );
+        return {
+          item,
+          defaultPass,
+          passwordStatus: matchesDefault ? ('DEFAULT' as const) : ('CUSTOM_CHANGED' as const),
+          passwordDisplay: matchesDefault ? defaultPass : null,
+        };
+      })
+    );
+
+    for (const v of verified) {
+      rows.push({
+        id: Number(v.item.st.id),
+        user_id: Number(v.item.st.user_id),
+        student_code: String(v.item.st.student_code),
+        full_name: String(v.item.st.full_name),
+        admission_number: String(v.item.st.admission_number),
+        class_id: v.item.cid,
+        class_name: v.item.class_name,
+        section_name: v.item.section_name,
+        current_roll_number:
+          v.item.st.current_roll_number !== null && v.item.st.current_roll_number !== undefined
+            ? Number(v.item.st.current_roll_number)
+            : null,
+        status: String(v.item.st.status),
+        account_active: Number(v.item.u.is_active),
+        has_photo: photoSet.has(Number(v.item.st.id)) ? 1 : 0,
+        username: String(v.item.u.username).toLowerCase(),
+        default_password: v.defaultPass,
+        password_display: v.passwordDisplay,
+        password_status: v.passwordStatus,
+        last_login_at: v.item.u.last_login_at,
+      });
+    }
+  }
+
+  return rows;
+}
+
+adminPeopleRouter.get('/students/credentials', async (req, res) => {
+  try {
+    const search = typeof req.query.search === 'string' ? req.query.search : '';
+    const classId = req.query.classId ? Number(req.query.classId) : null;
+    const status = typeof req.query.status === 'string' ? req.query.status : '';
+    const credentials = await buildStudentCredentialsRows({ search, classId, status });
+    const defaultCount = credentials.filter((c) => c.password_status === 'DEFAULT').length;
+    const customCount = credentials.filter((c) => c.password_status === 'CUSTOM_CHANGED').length;
+    res.json({
+      credentials,
+      summary: {
+        total: credentials.length,
+        defaultCount,
+        customCount,
+      },
+    });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to load student usernames and passwords.');
+  }
+});
+
+adminPeopleRouter.get('/students/credentials/export/csv', async (req, res) => {
+  try {
+    const search = typeof req.query.search === 'string' ? req.query.search : '';
+    const classId = req.query.classId ? Number(req.query.classId) : null;
+    const status = typeof req.query.status === 'string' ? req.query.status : '';
+    const credentials = await buildStudentCredentialsRows({ search, classId, status });
+
+    const headers = [
+      'Student Name',
+      'Class',
+      'Section',
+      'Roll Number',
+      'Admission Number',
+      'Username',
+      'Password',
+      'Password Type',
+      'Status',
+    ];
+    const lines = [headers.map(csvEscape).join(',')];
+    for (const c of credentials) {
+      lines.push(
+        [
+          c.full_name,
+          c.class_name ?? '',
+          c.section_name ?? '',
+          c.current_roll_number ?? '',
+          c.admission_number,
+          c.username,
+          c.password_display ?? 'Custom (Changed by Student)',
+          c.password_status === 'DEFAULT'
+            ? 'Default (kgn + Adm No.)'
+            : c.password_status === 'CUSTOM_CHANGED'
+              ? 'Custom Changed'
+              : 'Pending',
+          c.status,
+        ]
+          .map(csvEscape)
+          .join(',')
+      );
+    }
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="kgn-student-user-pass.csv"');
+    res.send('\uFEFF' + lines.join('\r\n'));
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to export student user & password list.');
+  }
+});
+
 adminPeopleRouter.post('/students/import/csv', async (req: AuthedRequest, res) => {
   const { csvText, academicSessionId } = req.body ?? {};
   if (typeof csvText !== 'string' || !csvText.trim()) {
@@ -2329,6 +2609,84 @@ adminPeopleRouter.post('/users/:userId/reset-password', async (req: AuthedReques
     res.json({ ok: true, message: `Password reset for "${target.username}".` });
   } catch (err) {
     handleRouteError(res, err, 'Failed to reset password.');
+  }
+});
+
+// Reset a student's password back to standard lowercase kgn + Admission No.
+adminPeopleRouter.post('/students/:id/reset-default-password', async (req: AuthedRequest, res) => {
+  const studentId = Number(req.params.id);
+  if (!Number.isInteger(studentId) || studentId <= 0) {
+    res.status(400).json({ error: 'Invalid student ID.' });
+    return;
+  }
+  try {
+    const sb = getSupabase();
+    const { data: st, error: stErr } = await sb
+      .from('students')
+      .select('id, user_id, full_name, admission_number')
+      .eq('id', studentId)
+      .maybeSingle();
+    if (stErr) throw new SupabaseQueryError(stErr.message, stErr.code);
+    if (!st) {
+      res.status(404).json({ error: 'Student not found.' });
+      return;
+    }
+
+    const userId = Number(st.user_id);
+    const { data: uRow, error: uErr } = await sb
+      .from('users')
+      .select('id, username')
+      .eq('id', userId)
+      .maybeSingle();
+    if (uErr) throw new SupabaseQueryError(uErr.message, uErr.code);
+    if (!uRow) {
+      res.status(404).json({ error: 'Linked user account not found.' });
+      return;
+    }
+
+    const defaultPass = (
+      buildDefaultStudentPassword(String(st.admission_number || '')) || 'kgn123'
+    ).toLowerCase();
+    const newHash = hashPassword(defaultPass);
+
+    const { error: updErr } = await sb
+      .from('users')
+      .update({
+        password_hash: newHash,
+        must_change_password: 0,
+        is_active: 1,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', userId);
+    if (updErr) throw new SupabaseQueryError(updErr.message, updErr.code);
+
+    defaultPasswordVerifyCache.set(userId, {
+      hash: newHash,
+      defaultPass,
+      matchesDefault: true,
+    });
+
+    await revokeUserSessions(userId);
+
+    await logActivity({
+      actorUserId: req.auth!.userId,
+      actorUsername: req.auth!.username,
+      actorRole: req.auth!.role,
+      action: 'RESET_STUDENT_DEFAULT_PASSWORD',
+      entityType: 'student',
+      entityId: studentId,
+      summary: `Reset "${st.full_name}" (${uRow.username}) back to default lowercase password.`,
+      ipAddress: getClientIp(req),
+    });
+
+    res.json({
+      ok: true,
+      username: String(uRow.username).toLowerCase(),
+      defaultPassword: defaultPass,
+      message: `Password reset to ${defaultPass} for ${uRow.username}.`,
+    });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to reset student password to default.');
   }
 });
 

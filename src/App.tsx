@@ -13,6 +13,7 @@ import type { RoleCode } from './types';
 import { AdminDashboard } from './components/admin/AdminDashboard';
 import { StudentAdmissionForm } from './components/admin/StudentAdmissionForm';
 import { StudentsModule } from './components/admin/StudentsModule';
+import { StudentCredentialsModule } from './components/admin/StudentCredentialsModule';
 import { TeachersModule } from './components/admin/TeachersModule';
 import { TeacherSubjectsModule } from './components/admin/TeacherSubjectsModule';
 import { ClassesSessionsModule } from './components/admin/ClassesSessionsModule';
@@ -130,6 +131,8 @@ const BermaWorkspace: React.FC = () => {
               focusSearchSignal={focusStudentSearch}
             />
           );
+        case 'student-credentials':
+          return <StudentCredentialsModule />;
         case 'teachers':
           return <TeachersModule onOpenAssignments={() => setActiveTab('teacher-subjects')} />;
         case 'teacher-subjects':

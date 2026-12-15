@@ -1,24 +1,30 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
+  Check,
   CheckCircle2,
   Circle,
+  Copy,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
+  KeyRound,
   LogOut,
   MapPin,
-  Pencil,
   Search,
   UserPlus,
   Users,
 } from 'lucide-react';
 import { apiRequest, formatDateTime } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
+import type { StudentCredentialRow } from './StudentCredentialsModule';
 import {
   DEFAULT_SCHOOL_ADDRESS,
   PageHeader,
   SchoolLogo,
   StatusText,
   greenBtnClass,
+  inputClass,
   secondaryBtnClass,
 } from '../UiPrimitives';
 
@@ -68,8 +74,12 @@ interface DashboardData {
 }
 
 export const AdminDashboard: React.FC<{ onNavigate: (tab: string) => void }> = ({ onNavigate }) => {
-  const { brand, logout } = useAuth();
+  const { brand, logout, notify } = useAuth();
   const [data, setData] = useState<DashboardData | null>(null);
+  const [credentials, setCredentials] = useState<StudentCredentialRow[]>([]);
+  const [credSearch, setCredSearch] = useState('');
+  const [showDashPass, setShowDashPass] = useState(true);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -77,8 +87,14 @@ export const AdminDashboard: React.FC<{ onNavigate: (tab: string) => void }> = (
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequest<DashboardData>('/api/admin/dashboard');
+      const [res, credRes] = await Promise.all([
+        apiRequest<DashboardData>('/api/admin/dashboard'),
+        apiRequest<{ credentials: StudentCredentialRow[] }>('/api/admin/students/credentials').catch(
+          () => ({ credentials: [] })
+        ),
+      ]);
       setData(res);
+      setCredentials(credRes.credentials);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Unable to load dashboard.');
     } finally {
@@ -89,6 +105,17 @@ export const AdminDashboard: React.FC<{ onNavigate: (tab: string) => void }> = (
   useEffect(() => {
     load();
   }, []);
+
+  const copyText = async (key: string, value: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedId(key);
+      setTimeout(() => setCopiedId((prev) => (prev === key ? null : prev)), 1500);
+      notify('success', `Copied ${label}: ${value}`);
+    } catch {
+      notify('error', 'Unable to copy.');
+    }
+  };
 
   if (loading) {
     return (
@@ -265,12 +292,12 @@ export const AdminDashboard: React.FC<{ onNavigate: (tab: string) => void }> = (
         </button>
         <button
           type="button"
-          onClick={() => onNavigate('students')}
+          onClick={() => onNavigate('student-credentials')}
           className="flex flex-col items-start gap-2 p-3.5 bg-white border border-slate-200 hover:border-[#15803D] rounded-lg text-left transition-colors cursor-pointer group"
         >
-          <Pencil className="w-4 h-4 text-[#0B2239]" aria-hidden="true" />
+          <KeyRound className="w-4 h-4 text-[#15803D]" aria-hidden="true" />
           <span className="text-xs font-semibold text-[#0B2239] group-hover:text-[#15803D] leading-snug">
-            Edit Student Details
+            Student User &amp; Pass
           </span>
         </button>
         <button
@@ -472,6 +499,157 @@ export const AdminDashboard: React.FC<{ onNavigate: (tab: string) => void }> = (
           )}
         </section>
       </div>
+
+      {/* Student User & Pass Directory Section */}
+      {(() => {
+        const q = credSearch.trim().toLowerCase();
+        const filteredCreds = q
+          ? credentials.filter((c) =>
+              [
+                c.full_name,
+                c.username,
+                c.admission_number,
+                c.class_name ?? '',
+                c.current_roll_number !== null ? String(c.current_roll_number) : '',
+              ]
+                .join(' ')
+                .toLowerCase()
+                .includes(q)
+            )
+          : credentials;
+        return (
+          <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-[#15803D]" aria-hidden="true" />
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Student User &amp; Pass ({filteredCreds.length})
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  All student lowercase login usernames and passwords (name / kgn + admission no.).
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={credSearch}
+                    onChange={(e) => setCredSearch(e.target.value)}
+                    placeholder="Search student, class, adm no..."
+                    className={`${inputClass} pl-8 py-1.5 text-xs w-56`}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowDashPass((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                >
+                  {showDashPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  <span>{showDashPass ? 'Hide' : 'Show'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('student-credentials')}
+                  className="text-xs font-semibold text-[#15803D] hover:underline whitespace-nowrap cursor-pointer"
+                >
+                  Open full User &amp; Pass →
+                </button>
+              </div>
+            </div>
+            {filteredCreds.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-500">
+                No matching student accounts found.
+              </div>
+            ) : (
+              <div className="overflow-x-auto max-h-96 overflow-y-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0 z-10">
+                    <tr>
+                      <th className="px-4 py-2.5 text-left font-medium">Student Name</th>
+                      <th className="px-4 py-2.5 text-left font-medium">Class</th>
+                      <th className="px-4 py-2.5 text-right font-medium">Roll</th>
+                      <th className="px-4 py-2.5 text-left font-medium">Adm. No.</th>
+                      <th className="px-4 py-2.5 text-left font-medium">Username</th>
+                      <th className="px-4 py-2.5 text-left font-medium">Password</th>
+                      <th className="px-4 py-2.5 text-left font-medium">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredCreds.map((c) => {
+                      const uKey = `du-${c.id}`;
+                      const pKey = `dp-${c.id}`;
+                      return (
+                        <tr key={c.id} className="hover:bg-slate-50/70">
+                          <td className="px-4 py-2 font-medium text-slate-900 whitespace-nowrap">
+                            {c.full_name}
+                          </td>
+                          <td className="px-4 py-2 text-slate-600 whitespace-nowrap">
+                            {c.class_name || '—'}
+                          </td>
+                          <td className="px-4 py-2 text-right font-mono tabular-nums text-slate-700">
+                            {c.current_roll_number ?? '—'}
+                          </td>
+                          <td className="px-4 py-2 font-mono tabular-nums text-slate-700">
+                            {c.admission_number}
+                          </td>
+                          <td className="px-4 py-2 whitespace-nowrap">
+                            <span className="inline-flex items-center gap-1 font-mono font-semibold text-[#0B2239]">
+                              {c.username}
+                              <button
+                                type="button"
+                                onClick={() => copyText(uKey, c.username, 'username')}
+                                className="text-slate-400 hover:text-[#15803D] cursor-pointer"
+                                aria-label={`Copy ${c.username}`}
+                              >
+                                {copiedId === uKey ? (
+                                  <Check className="w-3 h-3 text-emerald-600" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                              </button>
+                            </span>
+                          </td>
+                          <td className="px-4 py-2 whitespace-nowrap">
+                            {c.password_display ? (
+                              <span className="inline-flex items-center gap-1 font-mono font-semibold text-[#15803D]">
+                                {showDashPass ? c.password_display : '••••••'}
+                                {showDashPass && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      copyText(pKey, c.password_display!, 'password')
+                                    }
+                                    className="text-slate-400 hover:text-[#15803D] cursor-pointer"
+                                    aria-label={`Copy password for ${c.username}`}
+                                  >
+                                    {copiedId === pKey ? (
+                                      <Check className="w-3 h-3 text-emerald-600" />
+                                    ) : (
+                                      <Copy className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                )}
+                              </span>
+                            ) : (
+                              <span className="text-slate-500 italic">Custom Changed</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2 whitespace-nowrap">
+                            <StatusText status={c.status} />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* Recent Activity Log */}
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
