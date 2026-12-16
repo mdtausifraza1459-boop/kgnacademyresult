@@ -276,8 +276,8 @@ export const StudentPortal: React.FC<{
         ) : (
           <>
             {/* Official KGN Academy Student Dashboard Banner */}
-            <section className="bg-[#0B2239] text-white rounded-lg border-b-[4px] border-[#16A34A] px-5 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
-              <div className="flex items-center gap-3.5 min-w-0">
+            <section className="bg-[#0B2239] text-white rounded-lg border-b-[4px] border-[#16A34A] px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 shadow-sm">
+              <div className="flex items-center gap-3 sm:gap-3.5 min-w-0">
                 <div className="w-12 h-12 rounded-full bg-white p-0.5 ring-2 ring-[#22C55E] shrink-0 flex items-center justify-center">
                   <SchoolLogo
                     hasCustomLogo={brand.hasCustomLogo}
@@ -360,7 +360,7 @@ export const StudentPortal: React.FC<{
               </div>
             </div>
 
-            <section className="bg-white border border-slate-200 rounded-lg p-6 flex flex-col sm:flex-row gap-6">
+            <section className="bg-white border border-slate-200 rounded-lg p-4 sm:p-6 flex flex-col sm:flex-row gap-5 sm:gap-6">
               <div className="flex flex-col items-center gap-2 shrink-0 mx-auto sm:mx-0">
                 <div className="w-32 h-40 rounded-md overflow-hidden border border-slate-300 bg-slate-50">
                   <ProtectedImage
@@ -551,7 +551,7 @@ export const StudentPortal: React.FC<{
                     </div>
                   </form>
                 ) : (
-                  <div className="grid grid-cols-2 md:grid-cols-3 gap-x-6 gap-y-3 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-x-6 gap-y-3 text-xs">
                     <div>
                       <p className="text-slate-500">Admission Number</p>
                       <p className="font-mono font-semibold text-slate-900 mt-0.5">
@@ -584,9 +584,9 @@ export const StudentPortal: React.FC<{
                       <p className="text-slate-500">Parent Contact</p>
                       <p className="font-mono text-slate-800 mt-0.5">{p.guardian_phone || '—'}</p>
                     </div>
-                    <div className="col-span-2">
+                    <div className="col-span-1 sm:col-span-2">
                       <p className="text-slate-500">Address</p>
-                      <p className="text-slate-800 mt-0.5">{p.address || '—'}</p>
+                      <p className="text-slate-800 mt-0.5 break-words">{p.address || '—'}</p>
                     </div>
                   </div>
                 )}
@@ -594,36 +594,38 @@ export const StudentPortal: React.FC<{
             </section>
 
             <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-              <div className="px-5 py-4 border-b border-slate-200">
+              <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-200">
                 <h2 className="text-sm font-semibold text-slate-900">Academic Session Enrollments</h2>
               </div>
-              <table className="w-full text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                  <tr>
-                    <th className="px-4 py-2.5 text-left font-semibold">Session</th>
-                    <th className="px-4 py-2.5 text-left font-semibold">Class</th>
-                    <th className="px-4 py-2.5 text-right font-semibold">Roll Number</th>
-                    <th className="px-4 py-2.5 text-left font-semibold">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {profileData.enrollments.map((en) => (
-                    <tr key={en.id}>
-                      <td className="px-4 py-2.5 font-mono text-slate-900">{en.session_name}</td>
-                      <td className="px-4 py-2.5 text-slate-700">
-                        {en.class_name}
-                        {en.section_name ? ` — Section ${en.section_name}` : ''}
-                      </td>
-                      <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-900">
-                        {en.roll_number}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <StatusText status={en.status} />
-                      </td>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <tr>
+                      <th className="px-4 py-2.5 text-left font-semibold whitespace-nowrap">Session</th>
+                      <th className="px-4 py-2.5 text-left font-semibold whitespace-nowrap">Class</th>
+                      <th className="px-4 py-2.5 text-right font-semibold whitespace-nowrap">Roll Number</th>
+                      <th className="px-4 py-2.5 text-left font-semibold whitespace-nowrap">Status</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {profileData.enrollments.map((en) => (
+                      <tr key={en.id}>
+                        <td className="px-4 py-2.5 font-mono text-slate-900 whitespace-nowrap">{en.session_name}</td>
+                        <td className="px-4 py-2.5 text-slate-700 whitespace-nowrap">
+                          {en.class_name}
+                          {en.section_name ? ` — Section ${en.section_name}` : ''}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                          {en.roll_number}
+                        </td>
+                        <td className="px-4 py-2.5 whitespace-nowrap">
+                          <StatusText status={en.status} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </section>
 
             {/* Change Password directly inside My Profile */}
@@ -648,7 +650,7 @@ export const StudentPortal: React.FC<{
                   <span>{showPwFields ? 'Hide Passwords' : 'Show Passwords'}</span>
                 </button>
               </div>
-              <form onSubmit={handlePasswordChange} className="p-5 space-y-4">
+              <form onSubmit={handlePasswordChange} className="p-4 sm:p-5 space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div>
                     <label htmlFor="profile-cur-pw" className={labelClass}>
@@ -947,7 +949,7 @@ export const StudentPortal: React.FC<{
                 <select
                   value={selectedResultKey}
                   onChange={(e) => setSelectedResultKey(e.target.value)}
-                  className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-md text-slate-700"
+                  className="w-full sm:w-auto max-w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md text-slate-700"
                   aria-label="Select examination"
                 >
                   {results.map((r) => (
@@ -1002,7 +1004,7 @@ export const StudentPortal: React.FC<{
       />
       <form
         onSubmit={handlePasswordChange}
-        className="bg-white border border-slate-200 rounded-lg p-6 space-y-4"
+        className="bg-white border border-slate-200 rounded-lg p-4 sm:p-6 space-y-4"
       >
         <div>
           <label className={labelClass}>Current Password</label>

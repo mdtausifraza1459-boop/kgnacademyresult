@@ -123,7 +123,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         <button
           type="button"
           onClick={() => setMobileOpen(false)}
-          className="lg:hidden p-1.5 text-slate-300 hover:text-white rounded"
+          className="lg:hidden min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-300 hover:text-white rounded"
           aria-label="Close navigation menu"
         >
           <X className="w-5 h-5" />
@@ -145,7 +145,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                     <button
                       type="button"
                       onClick={() => handleNavClick(item.id)}
-                      className={`w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-medium rounded-md transition-colors text-left whitespace-nowrap ${
+                      className={`w-full flex items-center gap-2.5 px-3 py-2.5 lg:py-2 min-h-[44px] lg:min-h-0 text-[13px] font-medium rounded-md transition-colors text-left whitespace-nowrap ${
                         active
                           ? 'bg-[#15803D] text-white shadow-sm'
                           : 'text-slate-300 hover:bg-white/8 hover:text-white'
@@ -172,7 +172,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         <button
           type="button"
           onClick={logout}
-          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-200 bg-white/8 hover:bg-white/14 rounded-md transition-colors whitespace-nowrap"
+          className="w-full flex items-center justify-center gap-2 px-3 py-2.5 lg:py-2 min-h-[44px] lg:min-h-0 text-xs font-medium text-slate-200 bg-white/8 hover:bg-white/14 rounded-md transition-colors whitespace-nowrap"
         >
           <LogOut className="w-3.5 h-3.5" />
           <span>Sign out</span>
@@ -204,34 +204,34 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="sticky top-0 z-30 h-14 bg-white border-b border-slate-200 border-t-[3px] border-t-[#16A34A] lg:border-t-0 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 no-print">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="sticky top-0 z-30 h-14 bg-white border-b border-slate-200 border-t-[3px] border-t-[#16A34A] lg:border-t-0 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-4 no-print">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
-              className="lg:hidden p-2 -ml-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-md"
+              className="lg:hidden min-w-[44px] min-h-[44px] -ml-2 flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-md shrink-0"
               aria-label="Open navigation menu"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="flex items-center gap-2.5 text-sm min-w-0">
+            <div className="flex items-center gap-2 sm:gap-2.5 text-sm min-w-0">
               <SchoolLogo
                 hasCustomLogo={brand.hasCustomLogo}
                 logoVersion={brand.logoVersion}
                 size="sm"
                 className="w-7 h-7 border-emerald-600/40"
               />
-              <span className="font-display font-bold text-[#0B2239] whitespace-nowrap shrink-0">
+              <span className="font-display font-bold text-[#0B2239] truncate max-w-[110px] sm:max-w-none shrink-0">
                 {brand.schoolName === 'BERMA' ? 'KGN Academy' : brand.schoolName}
               </span>
-              <span className="text-slate-300" aria-hidden="true">/</span>
-              <span className="font-medium text-slate-700 truncate">
+              <span className="text-slate-300 shrink-0" aria-hidden="true">/</span>
+              <span className="font-medium text-slate-700 truncate text-xs sm:text-sm">
                 {currentNav?.label || 'Workspace'}
               </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-4 text-xs text-slate-600 shrink-0">
+          <div className="flex items-center gap-3 sm:gap-4 text-xs text-slate-600 shrink-0">
             <span className="hidden sm:inline truncate max-w-[220px]">
               {user?.fullName}
               <span className="text-slate-300 mx-1.5" aria-hidden="true">·</span>
@@ -240,14 +240,14 @@ export const AppShell: React.FC<AppShellProps> = ({
             <button
               type="button"
               onClick={logout}
-              className="text-xs font-medium text-slate-600 hover:text-red-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[36px] px-2 flex items-center text-xs font-medium text-slate-600 hover:text-red-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Logout
             </button>
           </div>
         </header>
 
-        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-[1440px] w-full mx-auto print-only-container">
+        <main className="flex-1 px-3 sm:px-6 lg:px-8 py-4 sm:py-6 max-w-[1440px] w-full mx-auto min-w-0 print-only-container">
           {user?.mustChangePassword && (
             <div className="mb-5 px-4 py-3 bg-amber-50 border border-amber-200 rounded-md flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 no-print">
               <span>

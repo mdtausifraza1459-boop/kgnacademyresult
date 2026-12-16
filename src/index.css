@@ -16,6 +16,10 @@
 }
 
 @layer base {
+  html, body {
+    overflow-x: clip;
+  }
+
   body {
     font-family: var(--font-sans);
     background-color: #F4F7FA;
@@ -39,6 +43,7 @@
 
 @media print {
   html, body, #root {
+    overflow: visible !important;
     background: #ffffff !important;
     color: #0f172a !important;
     -webkit-print-color-adjust: exact !important;

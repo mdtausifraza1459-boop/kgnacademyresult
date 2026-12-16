@@ -1067,7 +1067,7 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                 </div>
               </div>
 
-              <div className="flex-1 grid grid-cols-2 gap-x-6 gap-y-3 text-xs">
+              <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 text-xs">
                 <div>
                   <p className="text-slate-500">Current Class</p>
                   <p className="font-medium text-slate-900 mt-0.5">
@@ -1119,15 +1119,15 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                     {formatDate(detailData.student.admission_date || null)}
                   </p>
                 </div>
-                <div className="col-span-2">
+                <div className="col-span-1 sm:col-span-2">
                   <p className="text-slate-500">Previous School</p>
                   <p className="text-slate-800 mt-0.5">
                     {detailData.student.previous_school || '—'}
                   </p>
                 </div>
-                <div className="col-span-2">
+                <div className="col-span-1 sm:col-span-2">
                   <p className="text-slate-500">Complete Address</p>
-                  <p className="text-slate-800 mt-0.5">{detailData.student.address || '—'}</p>
+                  <p className="text-slate-800 mt-0.5 break-words">{detailData.student.address || '—'}</p>
                 </div>
               </div>
             </div>
@@ -1140,31 +1140,33 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
               {detailData.enrollments.length === 0 ? (
                 <p className="text-xs text-slate-500">No enrollment records.</p>
               ) : (
-                <table className="w-full text-xs border border-slate-200">
-                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
-                    <tr>
-                      <th className="px-3 py-2 text-left font-medium">Session</th>
-                      <th className="px-3 py-2 text-left font-medium">Class</th>
-                      <th className="px-3 py-2 text-right font-medium">Roll Number</th>
-                      <th className="px-3 py-2 text-left font-medium">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {detailData.enrollments.map((en) => (
-                      <tr key={en.id}>
-                        <td className="px-3 py-2 font-mono">{en.session_name}</td>
-                        <td className="px-3 py-2">
-                          {en.class_name}
-                          {en.section_name ? ` — ${en.section_name}` : ''}
-                        </td>
-                        <td className="px-3 py-2 text-right font-mono tabular-nums">{en.roll_number}</td>
-                        <td className="px-3 py-2">
-                          <StatusText status={en.status} />
-                        </td>
+                <div className="overflow-x-auto border border-slate-200 rounded-md">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                      <tr>
+                        <th className="px-3 py-2 text-left font-medium whitespace-nowrap">Session</th>
+                        <th className="px-3 py-2 text-left font-medium whitespace-nowrap">Class</th>
+                        <th className="px-3 py-2 text-right font-medium whitespace-nowrap">Roll Number</th>
+                        <th className="px-3 py-2 text-left font-medium whitespace-nowrap">Status</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {detailData.enrollments.map((en) => (
+                        <tr key={en.id}>
+                          <td className="px-3 py-2 font-mono whitespace-nowrap">{en.session_name}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            {en.class_name}
+                            {en.section_name ? ` — ${en.section_name}` : ''}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">{en.roll_number}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            <StatusText status={en.status} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
 
@@ -1174,40 +1176,42 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
               {detailData.results.length === 0 ? (
                 <p className="text-xs text-slate-500">No approved or published results yet.</p>
               ) : (
-                <table className="w-full text-xs border border-slate-200">
-                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
-                    <tr>
-                      <th className="px-3 py-2 text-left font-medium">Session</th>
-                      <th className="px-3 py-2 text-left font-medium">Examination</th>
-                      <th className="px-3 py-2 text-left font-medium">Class</th>
-                      <th className="px-3 py-2 text-right font-medium">Roll</th>
-                      <th className="px-3 py-2 text-right font-medium">Percentage</th>
-                      <th className="px-3 py-2 text-center font-medium">Rank</th>
-                      <th className="px-3 py-2 text-left font-medium">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {detailData.results.map((r) => (
-                      <tr key={r.id}>
-                        <td className="px-3 py-2 font-mono">{r.session_name}</td>
-                        <td className="px-3 py-2">{r.examination_name}</td>
-                        <td className="px-3 py-2">{r.class_name}</td>
-                        <td className="px-3 py-2 text-right font-mono tabular-nums">
-                          {r.snapshot_roll_number}
-                        </td>
-                        <td className="px-3 py-2 text-right font-mono tabular-nums">
-                          {formatPercent(r.overall_percentage)} ({r.final_grade})
-                        </td>
-                        <td className="px-3 py-2 text-center font-mono tabular-nums">
-                          {r.merit_rank ? `#${r.merit_rank}` : '—'}
-                        </td>
-                        <td className="px-3 py-2">
-                          <StatusText status={r.status} />
-                        </td>
+                <div className="overflow-x-auto border border-slate-200 rounded-md">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                      <tr>
+                        <th className="px-3 py-2 text-left font-medium whitespace-nowrap">Session</th>
+                        <th className="px-3 py-2 text-left font-medium whitespace-nowrap">Examination</th>
+                        <th className="px-3 py-2 text-left font-medium whitespace-nowrap">Class</th>
+                        <th className="px-3 py-2 text-right font-medium whitespace-nowrap">Roll</th>
+                        <th className="px-3 py-2 text-right font-medium whitespace-nowrap">Percentage</th>
+                        <th className="px-3 py-2 text-center font-medium whitespace-nowrap">Rank</th>
+                        <th className="px-3 py-2 text-left font-medium whitespace-nowrap">Status</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {detailData.results.map((r) => (
+                        <tr key={r.id}>
+                          <td className="px-3 py-2 font-mono whitespace-nowrap">{r.session_name}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">{r.examination_name}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">{r.class_name}</td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                            {r.snapshot_roll_number}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                            {formatPercent(r.overall_percentage)} ({r.final_grade})
+                          </td>
+                          <td className="px-3 py-2 text-center font-mono tabular-nums whitespace-nowrap">
+                            {r.merit_rank ? `#${r.merit_rank}` : '—'}
+                          </td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            <StatusText status={r.status} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
           </div>

@@ -373,7 +373,7 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
         </div>
 
         {/* Form Body with Subtle Uncropped KGN Academy Logo Watermark */}
-        <div className="relative p-6 sm:p-8">
+        <div className="relative p-4 sm:p-8">
           <div
             className="absolute inset-0 flex items-center justify-center pointer-events-none select-none overflow-hidden z-0"
             aria-hidden="true"
@@ -382,7 +382,7 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
               src={logoSrc}
               alt=""
               referrerPolicy="no-referrer"
-              className="w-[380px] h-[380px] sm:w-[460px] sm:h-[460px] object-contain opacity-[0.045]"
+              className="w-64 h-64 sm:w-[460px] sm:h-[460px] object-contain opacity-[0.045]"
             />
           </div>
 

@@ -299,7 +299,7 @@ export const SubjectsModule: React.FC<{ onOpenTeacherAssignments: () => void }> 
         maxWidthClass="max-w-lg"
       >
         <form onSubmit={handleSave} className="space-y-4">
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className={labelClass}>Code *</label>
               <input
@@ -311,7 +311,7 @@ export const SubjectsModule: React.FC<{ onOpenTeacherAssignments: () => void }> 
                 className={`${inputClass} font-mono`}
               />
             </div>
-            <div className="col-span-2">
+            <div className="sm:col-span-2">
               <label className={labelClass}>Subject Name *</label>
               <input
                 type="text"
@@ -324,7 +324,7 @@ export const SubjectsModule: React.FC<{ onOpenTeacherAssignments: () => void }> 
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className={labelClass}>Default Maximum Marks *</label>
               <input

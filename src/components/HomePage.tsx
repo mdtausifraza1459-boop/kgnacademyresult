@@ -184,7 +184,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
     <div id="top" className="min-h-screen bg-[#FAFAFA] text-slate-900 flex flex-col">
       {/* Sticky Official Top Bar (Strict 3-Zone Contract: Brand | Nav Links | Actions) */}
       <header className="sticky top-0 z-50 bg-white/95 backdrop-blur-md border-b border-slate-200/90 shadow-xs">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
           {/* Zone 1: Clean Brand Lockup */}
           <a
             href="#top"
@@ -192,7 +192,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
               e.preventDefault();
               scrollToSection('top');
             }}
-            className="flex items-center gap-3 min-w-0 shrink-0"
+            className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 lg:flex-initial"
           >
             <SchoolLogo
               hasCustomLogo={brand.hasCustomLogo}
@@ -200,7 +200,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
               size="sm"
               className="border-[#15803D]/50"
             />
-            <span className="font-display text-base sm:text-lg font-extrabold tracking-tight text-[#0B2239] truncate">
+            <span className="font-display text-sm sm:text-lg font-extrabold tracking-tight text-[#0B2239] truncate">
               {displaySchoolTitle}
             </span>
           </a>
@@ -263,7 +263,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
           </nav>
 
           {/* Zone 3: Check Result + Portal Login CTA */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => scrollToSection('check-result')}
@@ -275,7 +275,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
             <button
               type="button"
               onClick={() => onOpenLogin('SUPER_ADMIN')}
-              className={`${greenBtnClass} px-4 py-2 text-xs shadow-sm cursor-pointer`}
+              className={`${greenBtnClass} px-3 sm:px-4 py-2 text-xs shadow-sm cursor-pointer`}
             >
               <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Portal Login</span>
@@ -283,7 +283,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
             <button
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
-              className="lg:hidden min-w-[38px] min-h-[38px] rounded-md border border-slate-200 bg-white text-[#0B2239] flex items-center justify-center cursor-pointer"
+              className="lg:hidden min-w-[44px] min-h-[44px] rounded-md border border-slate-200 bg-white text-[#0B2239] flex items-center justify-center cursor-pointer"
               aria-label="Toggle navigation menu"
               aria-expanded={mobileMenuOpen}
             >
@@ -308,7 +308,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
                   key={item.id}
                   type="button"
                   onClick={() => scrollToSection(item.id)}
-                  className="py-1.5 text-left font-medium text-slate-700 hover:text-[#15803D]"
+                  className="py-2 min-h-[40px] text-left font-medium text-slate-700 hover:text-[#15803D]"
                 >
                   {item.label}
                 </button>
@@ -321,7 +321,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
                   setMobileMenuOpen(false);
                   onOpenLogin('SUPER_ADMIN');
                 }}
-                className="py-2 px-2 rounded-md border border-slate-200 font-semibold text-[#0B2239] text-center"
+                className="py-2.5 min-h-[42px] px-2 rounded-md border border-slate-200 font-semibold text-[#0B2239] text-center"
               >
                 Admin
               </button>
@@ -331,7 +331,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
                   setMobileMenuOpen(false);
                   onOpenLogin('TEACHER');
                 }}
-                className="py-2 px-2 rounded-md border border-slate-200 font-semibold text-[#0B2239] text-center"
+                className="py-2.5 min-h-[42px] px-2 rounded-md border border-slate-200 font-semibold text-[#0B2239] text-center"
               >
                 Teacher
               </button>
@@ -341,7 +341,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
                   setMobileMenuOpen(false);
                   onOpenLogin('STUDENT');
                 }}
-                className="py-2 px-2 rounded-md bg-[#15803D] text-white font-semibold text-center"
+                className="py-2.5 min-h-[42px] px-2 rounded-md bg-[#15803D] text-white font-semibold text-center"
               >
                 Student
               </button>
@@ -351,7 +351,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
       </header>
 
       {/* Full-Bleed Institutional Hero Banner (Modeled on Reference Landing Architecture) */}
-      <section className="relative overflow-hidden min-h-[480px] sm:min-h-[580px] md:min-h-[650px] flex items-end bg-[#071629]">
+      <section className="relative overflow-hidden min-h-[420px] sm:min-h-[580px] md:min-h-[650px] flex items-end bg-[#071629]">
         {!heroError && (
           <img
             src={CAMPUS_HERO_URL}
@@ -366,33 +366,33 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
 
         {/* Subtle Watermark Crest Behind Hero Headline */}
         <div
-          className="absolute inset-0 flex items-start justify-center pt-10 pointer-events-none select-none opacity-[0.09]"
+          className="absolute inset-0 flex items-start justify-center pt-8 sm:pt-10 pointer-events-none select-none opacity-[0.09]"
           aria-hidden="true"
         >
           <img
             src={logoSrc}
             alt=""
             referrerPolicy="no-referrer"
-            className="w-60 h-60 sm:w-80 sm:h-80 object-contain rounded-full"
+            className="w-48 h-48 sm:w-80 sm:h-80 object-contain rounded-full"
           />
         </div>
 
-        <div className="relative z-10 w-full max-w-5xl mx-auto px-4 sm:px-6 pt-28 sm:pt-40 md:pt-48 pb-16 md:pb-20 text-center">
-          <p className="text-xs sm:text-sm font-semibold tracking-[0.22em] text-emerald-300 uppercase drop-shadow mb-3">
+        <div className="relative z-10 w-full max-w-5xl mx-auto px-4 sm:px-6 pt-20 sm:pt-40 md:pt-48 pb-12 sm:pb-16 md:pb-20 text-center">
+          <p className="text-[11px] sm:text-sm font-semibold tracking-[0.16em] sm:tracking-[0.22em] text-emerald-300 uppercase drop-shadow mb-2.5 sm:mb-3">
             Academic Session {currentSession} · BERMA
           </p>
           <h1
-            className="font-display font-extrabold text-white leading-[1.06] tracking-tight [text-wrap:balance] drop-shadow-[0_4px_18px_rgba(0,0,0,0.6)]"
-            style={{ fontSize: 'clamp(2.35rem, 4.8vw, 4.15rem)' }}
+            className="font-display font-extrabold text-white leading-[1.08] tracking-tight [text-wrap:balance] drop-shadow-[0_4px_18px_rgba(0,0,0,0.6)]"
+            style={{ fontSize: 'clamp(1.9rem, 6vw, 4.15rem)' }}
           >
             {isDefaultName ? 'KGN ACADEMY' : brand.schoolName}
             <span className="block text-emerald-400 mt-1">BERMA BABHANDIH</span>
           </h1>
-          <p className="mt-3 text-xs sm:text-sm font-semibold text-white/90 tracking-[0.22em] uppercase drop-shadow">
+          <p className="mt-2.5 sm:mt-3 text-[11px] sm:text-sm font-semibold text-white/90 tracking-[0.14em] sm:tracking-[0.22em] uppercase drop-shadow">
             Raza Nagar · Babhandih · Jharkhand 822110
           </p>
 
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2 sm:gap-3.5 text-white/90 text-xs sm:text-sm md:text-base font-medium drop-shadow">
+          <div className="mt-3.5 sm:mt-4 flex flex-wrap items-center justify-center gap-2 sm:gap-3.5 text-white/90 text-xs sm:text-sm md:text-base font-medium drop-shadow">
             <span>Education</span>
             <span className="text-emerald-400" aria-hidden="true">
               •
@@ -408,11 +408,11 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
             <span>Discipline</span>
           </div>
 
-          <div className="mt-8 flex flex-wrap items-center justify-center gap-3 sm:gap-4">
+          <div className="mt-6 sm:mt-8 flex flex-wrap items-center justify-center gap-2.5 sm:gap-4">
             <button
               type="button"
               onClick={() => onOpenLogin('SUPER_ADMIN')}
-              className="inline-flex items-center gap-2 px-6 py-3 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-sm font-semibold shadow-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center justify-center gap-2 px-5 sm:px-6 py-2.5 sm:py-3 min-h-[44px] rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs sm:text-sm font-semibold shadow-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <span>Portal Login</span>
               <ArrowRight className="w-4 h-4" aria-hidden="true" />
@@ -420,14 +420,14 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
             <button
               type="button"
               onClick={() => scrollToSection('check-result')}
-              className="px-6 py-3 rounded-lg bg-white text-[#0B2239] hover:bg-slate-100 text-sm font-semibold shadow-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-5 sm:px-6 py-2.5 sm:py-3 min-h-[44px] rounded-lg bg-white text-[#0B2239] hover:bg-slate-100 text-xs sm:text-sm font-semibold shadow-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Check Result
             </button>
             <button
               type="button"
               onClick={() => onOpenLogin('TEACHER')}
-              className="px-5 py-3 rounded-lg bg-[#0B2239]/85 hover:bg-[#123557] text-white border border-white/25 text-sm font-semibold shadow-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-4 sm:px-5 py-2.5 sm:py-3 min-h-[44px] rounded-lg bg-[#0B2239]/85 hover:bg-[#123557] text-white border border-white/25 text-xs sm:text-sm font-semibold shadow-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Teacher Login
             </button>
@@ -441,9 +441,9 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
       {/* Online Result Portal Section (Right Below Hero, Matching Reference Flow) */}
       <section
         id="check-result"
-        className="py-12 md:py-16 bg-slate-100/80 border-b border-slate-200/80"
+        className="py-10 sm:py-12 md:py-16 bg-slate-100/80 border-b border-slate-200/80"
       >
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 space-y-6">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 space-y-5 sm:space-y-6">
           <div className="text-center max-w-2xl mx-auto">
             <p className="text-xs font-semibold tracking-widest text-[#15803D] uppercase mb-1.5">
               Online Result Portal
@@ -462,7 +462,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
 
           <form
             onSubmit={handleStudentResultLogin}
-            className="max-w-xl mx-auto bg-white rounded-xl border border-slate-200 shadow-sm p-6 sm:p-8 space-y-4"
+            className="max-w-xl mx-auto bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-8 space-y-4"
           >
             <div className="text-center space-y-1">
               <div className="flex justify-center mb-2">
@@ -559,23 +559,23 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
       </section>
 
       {/* About Us Section */}
-      <section id="about" className="py-16 md:py-24">
+      <section id="about" className="py-12 sm:py-16 md:py-24">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="max-w-3xl mx-auto text-center">
             <p className="text-xs font-semibold tracking-widest text-[#15803D] uppercase mb-2">
               About Us
             </p>
-            <h2 className="font-display text-3xl md:text-4xl font-bold text-[#0B2239] tracking-tight">
+            <h2 className="font-display text-2xl sm:text-3xl md:text-4xl font-bold text-[#0B2239] tracking-tight">
               Education: Faith &amp; Excellence
             </h2>
-            <p className="mt-5 text-slate-600 leading-relaxed text-base sm:text-lg">
+            <p className="mt-4 sm:mt-5 text-slate-600 leading-relaxed text-sm sm:text-lg">
               {displaySchoolTitle}, located in{' '}
               <span className="font-semibold text-[#0B2239]">{schoolAddress}</span>, is committed to
               building strong academic foundations alongside moral character. From Nursery to Class
               10, our faculty delivers structured instruction, regular term evaluations, and
               transparent academic progress for every student.
             </p>
-            <div className="mt-6 inline-flex flex-col sm:flex-row items-center gap-1.5 sm:gap-3 px-5 py-3 rounded-xl bg-white border border-slate-200 shadow-xs text-sm">
+            <div className="mt-6 inline-flex flex-col sm:flex-row items-center gap-1.5 sm:gap-3 px-4 sm:px-5 py-3 rounded-xl bg-white border border-slate-200 shadow-xs text-sm">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[#15803D]">
                 Institution
               </span>
@@ -585,7 +585,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
             </div>
           </div>
 
-          <div className="mt-12 grid grid-cols-2 md:grid-cols-4 gap-4 sm:gap-6 max-w-4xl mx-auto">
+          <div className="mt-8 sm:mt-12 grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-6 max-w-4xl mx-auto">
             {[
               {
                 label: 'Active Students',
@@ -612,10 +612,10 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
               return (
                 <div
                   key={stat.label}
-                  className="text-center p-5 rounded-xl bg-white border border-slate-200 shadow-xs"
+                  className="text-center p-4 sm:p-5 rounded-xl bg-white border border-slate-200 shadow-xs"
                 >
                   <Icon className="w-6 h-6 text-[#15803D] mx-auto mb-2" aria-hidden="true" />
-                  <div className="font-display font-bold text-[#0B2239] text-base tabular-nums">
+                  <div className="font-display font-bold text-[#0B2239] text-sm sm:text-base tabular-nums">
                     {stat.value}
                   </div>
                   <div className="text-xs text-slate-500 mt-1">{stat.label}</div>
@@ -629,14 +629,14 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
       {/* Academic Programs / Classes Section (Strictly No Timetables or Class Timings) */}
       <section
         id="classes"
-        className="py-16 md:py-24 bg-slate-100/80 border-y border-slate-200/80"
+        className="py-12 sm:py-16 md:py-24 bg-slate-100/80 border-y border-slate-200/80"
       >
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
-          <div className="text-center mb-12">
+          <div className="text-center mb-8 sm:mb-12">
             <p className="text-xs font-semibold tracking-widest text-[#15803D] uppercase mb-2">
               Our Classes
             </p>
-            <h2 className="font-display text-3xl md:text-4xl font-bold text-[#0B2239] tracking-tight">
+            <h2 className="font-display text-2xl sm:text-3xl md:text-4xl font-bold text-[#0B2239] tracking-tight">
               Academic Programs &amp; Subjects
             </h2>
             <p className="mt-2.5 text-sm text-slate-600 max-w-2xl mx-auto">
@@ -685,24 +685,24 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
       </section>
 
       {/* Education Features Section */}
-      <section id="features" className="py-16 md:py-24">
+      <section id="features" className="py-12 sm:py-16 md:py-24">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
-          <div className="text-center mb-12">
+          <div className="text-center mb-8 sm:mb-12">
             <p className="text-xs font-semibold tracking-widest text-[#15803D] uppercase mb-2">
               Why Choose KGN Academy
             </p>
-            <h2 className="font-display text-3xl md:text-4xl font-bold text-[#0B2239] tracking-tight">
+            <h2 className="font-display text-2xl sm:text-3xl md:text-4xl font-bold text-[#0B2239] tracking-tight">
               Portal &amp; Academic Capabilities
             </h2>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
             {SCHOOL_FEATURES.map((feat) => {
               const Icon = feat.icon;
               return (
                 <div
                   key={feat.title}
-                  className="flex gap-4 p-5 rounded-xl bg-white border border-slate-200 shadow-xs hover:border-[#15803D]/50 transition-colors"
+                  className="flex gap-3.5 sm:gap-4 p-4 sm:p-5 rounded-xl bg-white border border-slate-200 shadow-xs hover:border-[#15803D]/50 transition-colors"
                 >
                   <div className="w-11 h-11 rounded-xl bg-[#0B2239]/6 text-[#15803D] flex items-center justify-center shrink-0">
                     <Icon className="w-5 h-5" aria-hidden="true" />
@@ -723,14 +723,14 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
       {/* Separate Role Portals Section */}
       <section
         id="portals"
-        className="py-16 md:py-20 bg-slate-100/80 border-y border-slate-200/80"
+        className="py-12 sm:py-16 md:py-20 bg-slate-100/80 border-y border-slate-200/80"
       >
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
-          <div className="text-center mb-10">
+          <div className="text-center mb-8 sm:mb-10">
             <p className="text-xs font-semibold tracking-widest text-[#15803D] uppercase mb-2">
               Dedicated Access
             </p>
-            <h2 className="font-display text-3xl md:text-4xl font-bold text-[#0B2239] tracking-tight">
+            <h2 className="font-display text-2xl sm:text-3xl md:text-4xl font-bold text-[#0B2239] tracking-tight">
               Separate Login Portals
             </h2>
             <p className="mt-2 text-sm text-slate-600 max-w-xl mx-auto">
@@ -738,8 +738,8 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
             </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-xs flex flex-col justify-between">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
+            <div className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col justify-between">
               <div>
                 <div className="w-11 h-11 rounded-xl bg-[#0B2239] text-emerald-300 flex items-center justify-center mb-4">
                   <ShieldCheck className="w-5 h-5" aria-hidden="true" />
@@ -755,14 +755,14 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
               <button
                 type="button"
                 onClick={() => onOpenLogin('SUPER_ADMIN')}
-                className={`${primaryBtnClass} w-full mt-5 py-2.5 text-xs cursor-pointer`}
+                className={`${primaryBtnClass} w-full mt-5 py-2.5 min-h-[42px] text-xs cursor-pointer`}
               >
                 <span>Open Admin Login</span>
                 <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
 
-            <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-xs flex flex-col justify-between">
+            <div className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col justify-between">
               <div>
                 <div className="w-11 h-11 rounded-xl bg-[#123557] text-emerald-300 flex items-center justify-center mb-4">
                   <GraduationCap className="w-5 h-5" aria-hidden="true" />
@@ -778,14 +778,14 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
               <button
                 type="button"
                 onClick={() => onOpenLogin('TEACHER')}
-                className={`${primaryBtnClass} w-full mt-5 py-2.5 text-xs cursor-pointer`}
+                className={`${primaryBtnClass} w-full mt-5 py-2.5 min-h-[42px] text-xs cursor-pointer`}
               >
                 <span>Open Teacher Login</span>
                 <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
 
-            <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-xs flex flex-col justify-between">
+            <div className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col justify-between">
               <div>
                 <div className="w-11 h-11 rounded-xl bg-[#15803D] text-white flex items-center justify-center mb-4">
                   <UserCircle className="w-5 h-5" aria-hidden="true" />
@@ -801,7 +801,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
               <button
                 type="button"
                 onClick={() => onOpenLogin('STUDENT')}
-                className={`${greenBtnClass} w-full mt-5 py-2.5 text-xs cursor-pointer`}
+                className={`${greenBtnClass} w-full mt-5 py-2.5 min-h-[42px] text-xs cursor-pointer`}
               >
                 <span>Open Student Login</span>
                 <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -812,12 +812,12 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenLogin }) => {
       </section>
 
       {/* Contact & Campus Section */}
-      <section id="contact" className="py-16 md:py-24">
+      <section id="contact" className="py-12 sm:py-16 md:py-24">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 text-center">
           <p className="text-xs font-semibold tracking-widest text-[#15803D] uppercase mb-2">
             School Office
           </p>
-          <h2 className="font-display text-3xl md:text-4xl font-bold text-[#0B2239] tracking-tight">
+          <h2 className="font-display text-2xl sm:text-3xl md:text-4xl font-bold text-[#0B2239] tracking-tight">
             Campus &amp; Portal Information
           </h2>
           <p className="mt-2 text-sm text-slate-600">

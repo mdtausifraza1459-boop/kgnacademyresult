@@ -32,45 +32,45 @@ export const ReportCardSheet: React.FC<ReportCardSheetProps> = ({
   const schoolSignLabel = isDefaultBerma ? 'KGN Academy' : school.name;
 
   return (
-    <article className="report-card-sheet bg-white text-slate-900 w-full max-w-[210mm] mx-auto border border-slate-300 shadow-sm p-6 sm:p-10 print:p-0 print:border-0">
+    <article className="report-card-sheet bg-white text-slate-900 w-full max-w-[210mm] mx-auto border border-slate-300 shadow-sm p-2.5 sm:p-10 print:p-0 print:border-0">
       {/* Outer & Inner Double Institutional Frame */}
       <div className="border-2 border-[#0F2438] p-1 print:p-[2px]">
-        <div className="border border-[#B48A3E]/80 p-5 sm:p-7 print:p-4 flex flex-col justify-between min-h-[250mm] print:min-h-[254mm]">
+        <div className="border border-[#B48A3E]/80 p-3 sm:p-7 print:p-4 flex flex-col justify-between min-h-0 sm:min-h-[250mm] print:min-h-[254mm]">
           <div>
             {/* School Header */}
-            <header className="flex items-center justify-between gap-4 pb-5 print:pb-2.5 border-b-2 border-[#0F2438]">
+            <header className="flex flex-wrap sm:flex-nowrap print:flex-nowrap items-center justify-between gap-2.5 sm:gap-4 pb-4 sm:pb-5 print:pb-2.5 border-b-2 border-[#0F2438]">
               <SchoolLogo
                 hasCustomLogo={school.hasCustomLogo}
                 logoVersion={logoVersion}
                 size="print"
-                className="border-slate-300 print:w-[68px] print:h-[68px]"
+                className="w-12 h-12 sm:w-[74px] sm:h-[74px] border-slate-300 print:w-[68px] print:h-[68px]"
               />
-              <div className="flex-1 text-center px-2">
-                <h1 className="font-display text-2xl sm:text-3xl print:text-2xl font-extrabold tracking-tight text-[#0F2438] leading-tight">
+              <div className="order-last sm:order-none print:order-none w-full sm:w-auto sm:flex-1 text-center px-1 sm:px-2">
+                <h1 className="font-display text-xl sm:text-3xl print:text-2xl font-extrabold tracking-tight text-[#0F2438] leading-tight">
                   {resultHeaderTitle}
                 </h1>
                 {school.subtitle && (
-                  <p className="text-xs print:text-[11px] font-medium text-slate-600 mt-0.5">
+                  <p className="text-[11px] sm:text-xs print:text-[11px] font-medium text-slate-600 mt-0.5">
                     {school.subtitle}
                   </p>
                 )}
                 {(school.address || school.phone || school.email) && (
-                  <p className="text-[11px] print:text-[10px] text-slate-500 mt-1 print:mt-0.5">
+                  <p className="text-[10px] sm:text-[11px] print:text-[10px] text-slate-500 mt-1 print:mt-0.5 break-words">
                     {[school.address, school.phone, school.email].filter(Boolean).join('  ·  ')}
                   </p>
                 )}
-                <div className="mt-3 pt-2 print:mt-1.5 print:pt-1.5 border-t border-slate-200 inline-block px-6">
-                  <p className="font-display text-sm print:text-xs font-bold text-[#0F2438] tracking-wide">
+                <div className="mt-2.5 sm:mt-3 pt-2 print:mt-1.5 print:pt-1.5 border-t border-slate-200 inline-block px-3 sm:px-6 max-w-full">
+                  <p className="font-display text-xs sm:text-sm print:text-xs font-bold text-[#0F2438] tracking-wide">
                     Official Academic Report Card
                   </p>
-                  <p className="text-xs print:text-[11px] text-slate-700 mt-0.5">
+                  <p className="text-[11px] sm:text-xs print:text-[11px] text-slate-700 mt-0.5">
                     {examination.name || examSubtitle}
-                    <span className="mx-2 text-slate-400">·</span>
+                    <span className="mx-1.5 sm:mx-2 text-slate-400">·</span>
                     Academic Session {examination.academicSessionName}
                   </p>
                 </div>
               </div>
-              <div className="w-[82px] h-[102px] print:w-[68px] print:h-[84px] border border-slate-300 bg-slate-50 overflow-hidden shrink-0">
+              <div className="w-14 h-[68px] sm:w-[82px] sm:h-[102px] print:w-[68px] print:h-[84px] border border-slate-300 bg-slate-50 overflow-hidden shrink-0">
                 <ProtectedImage
                   src={`/api/media/students/${student.id}`}
                   alt={`Photograph of ${student.fullName}`}
@@ -84,35 +84,35 @@ export const ReportCardSheet: React.FC<ReportCardSheetProps> = ({
             </header>
 
             {/* Student Particulars Grid */}
-            <section className="mt-5 print:mt-2.5 grid grid-cols-2 sm:grid-cols-3 print:grid-cols-3 gap-x-6 print:gap-x-4 gap-y-3 print:gap-y-1.5 py-4 px-4 print:py-2 print:px-3 bg-[#F8FAFC] border border-slate-200 text-xs print:text-[11px]">
-              <div>
-                <p className="text-[11px] print:text-[10px] text-slate-500">Student Full Name</p>
-                <p className="font-semibold text-slate-900 mt-0.5 text-[13px] print:text-xs">{student.fullName}</p>
+            <section className="mt-4 sm:mt-5 print:mt-2.5 grid grid-cols-2 sm:grid-cols-3 print:grid-cols-3 gap-x-3 sm:gap-x-6 print:gap-x-4 gap-y-2.5 sm:gap-y-3 print:gap-y-1.5 py-3 px-3 sm:py-4 sm:px-4 print:py-2 print:px-3 bg-[#F8FAFC] border border-slate-200 text-xs print:text-[11px]">
+              <div className="min-w-0">
+                <p className="text-[10px] sm:text-[11px] print:text-[10px] text-slate-500">Student Full Name</p>
+                <p className="font-semibold text-slate-900 mt-0.5 text-xs sm:text-[13px] print:text-xs break-words">{student.fullName}</p>
               </div>
               <div>
-                <p className="text-[11px] print:text-[10px] text-slate-500">Admission Number</p>
+                <p className="text-[10px] sm:text-[11px] print:text-[10px] text-slate-500">Admission Number</p>
                 <p className="font-mono font-medium text-slate-900 mt-0.5 tabular-nums">
                   {student.admissionNumber}
                 </p>
               </div>
               <div>
-                <p className="text-[11px] print:text-[10px] text-slate-500">Student ID</p>
+                <p className="text-[10px] sm:text-[11px] print:text-[10px] text-slate-500">Student ID</p>
                 <p className="font-mono font-medium text-slate-900 mt-0.5 tabular-nums">
                   {student.studentCode}
                 </p>
               </div>
               <div>
-                <p className="text-[11px] print:text-[10px] text-slate-500">Class</p>
+                <p className="text-[10px] sm:text-[11px] print:text-[10px] text-slate-500">Class</p>
                 <p className="font-semibold text-slate-900 mt-0.5">{classDisplay}</p>
               </div>
               <div>
-                <p className="text-[11px] print:text-[10px] text-slate-500">Roll Number</p>
+                <p className="text-[10px] sm:text-[11px] print:text-[10px] text-slate-500">Roll Number</p>
                 <p className="font-mono font-semibold text-slate-900 mt-0.5 tabular-nums">
                   {student.rollNumber}
                 </p>
               </div>
               <div>
-                <p className="text-[11px] print:text-[10px] text-slate-500">Class Merit Rank</p>
+                <p className="text-[10px] sm:text-[11px] print:text-[10px] text-slate-500">Class Merit Rank</p>
                 <p className="font-mono font-bold text-[#0F2438] mt-0.5 tabular-nums">
                   {summary.meritRank !== null
                     ? `Rank ${summary.meritRank}${summary.classTotalRanked > 0 ? ` of ${summary.classTotalRanked}` : ''}`
@@ -121,14 +121,14 @@ export const ReportCardSheet: React.FC<ReportCardSheetProps> = ({
               </div>
               {student.dateOfBirth && (
                 <div>
-                  <p className="text-[11px] print:text-[10px] text-slate-500">Date of Birth</p>
+                  <p className="text-[10px] sm:text-[11px] print:text-[10px] text-slate-500">Date of Birth</p>
                   <p className="text-slate-800 mt-0.5">{formatDate(student.dateOfBirth)}</p>
                 </div>
               )}
               {student.guardianName && (
-                <div className="col-span-2 sm:col-span-2 print:col-span-2">
-                  <p className="text-[11px] print:text-[10px] text-slate-500">Parent / Guardian</p>
-                  <p className="text-slate-800 mt-0.5">
+                <div className="col-span-2 sm:col-span-2 print:col-span-2 min-w-0">
+                  <p className="text-[10px] sm:text-[11px] print:text-[10px] text-slate-500">Parent / Guardian</p>
+                  <p className="text-slate-800 mt-0.5 break-words">
                     {student.guardianName}
                     {student.guardianPhone ? ` · ${student.guardianPhone}` : ''}
                   </p>
@@ -137,8 +137,12 @@ export const ReportCardSheet: React.FC<ReportCardSheetProps> = ({
             </section>
 
             {/* Subject-wise Marks Table */}
-            <section className="mt-6 print:mt-2.5">
-              <table className="w-full border-collapse border border-slate-300 text-xs print:text-[11px]">
+            <section className="mt-4 sm:mt-6 print:mt-2.5">
+              <p className="sm:hidden print:hidden text-[10px] text-slate-400 mb-1">
+                Swipe table sideways to view all mark columns →
+              </p>
+              <div className="overflow-x-auto print:overflow-visible">
+                <table className="w-full min-w-[540px] sm:min-w-0 print:min-w-0 border-collapse border border-slate-300 text-[11px] sm:text-xs print:text-[11px]">
                 <thead>
                   <tr className="bg-[#0F2438] text-white">
                     <th className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-left font-semibold w-10 print:w-8">
@@ -239,14 +243,15 @@ export const ReportCardSheet: React.FC<ReportCardSheetProps> = ({
                     </td>
                   </tr>
                 </tfoot>
-              </table>
+                </table>
+              </div>
               <p className="text-[10px] print:text-[9px] text-slate-500 mt-1.5 print:mt-1">
                 Subject Percentage Formula: (Marks Obtained / Maximum Marks) × 100. Every subject percentage is calculated out of 100%.
               </p>
             </section>
 
             {/* Summary Metrics Strip */}
-            <section className="mt-5 print:mt-2.5 grid grid-cols-2 sm:grid-cols-4 print:grid-cols-4 border border-slate-300 divide-y sm:divide-y-0 sm:divide-x print:divide-y-0 print:divide-x divide-slate-300 text-center">
+            <section className="mt-4 sm:mt-5 print:mt-2.5 grid grid-cols-2 sm:grid-cols-4 print:grid-cols-4 border border-slate-300 divide-y sm:divide-y-0 sm:divide-x print:divide-y-0 print:divide-x divide-slate-300 text-center">
               <div className="py-3 px-2 print:py-1.5">
                 <p className="text-[11px] print:text-[10px] text-slate-500">Total Marks</p>
                 <p className="font-mono text-base print:text-sm font-bold text-slate-900 mt-0.5 tabular-nums">

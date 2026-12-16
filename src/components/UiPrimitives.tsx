@@ -136,17 +136,17 @@ export const Modal: React.FC<{
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 overflow-y-auto no-print"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-2.5 sm:p-4 overflow-y-auto no-print"
       role="dialog"
       aria-modal="true"
       aria-labelledby="berma-modal-title"
     >
       <div
-        className={`w-full ${maxWidthClass} bg-white border border-slate-200 rounded-lg shadow-xl my-auto max-h-[90vh] flex flex-col`}
+        className={`w-full ${maxWidthClass} bg-white border border-slate-200 rounded-lg shadow-xl my-auto max-h-[92vh] sm:max-h-[90vh] flex flex-col`}
       >
-        <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-slate-200 shrink-0">
+        <div className="flex items-start justify-between gap-3 px-4 py-3 sm:px-6 sm:py-4 border-b border-slate-200 shrink-0">
           <div className="min-w-0">
-            <h2 id="berma-modal-title" className="text-base font-semibold text-slate-900 truncate">
+            <h2 id="berma-modal-title" className="text-sm sm:text-base font-semibold text-slate-900 truncate">
               {title}
             </h2>
             {subtitle && <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>}
@@ -154,13 +154,13 @@ export const Modal: React.FC<{
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-md hover:bg-slate-100 transition-colors shrink-0"
+            className="min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-slate-700 rounded-md hover:bg-slate-100 transition-colors shrink-0"
             aria-label="Close dialog"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="px-6 py-5 overflow-y-auto flex-1">{children}</div>
+        <div className="px-4 py-4 sm:px-6 sm:py-5 overflow-y-auto flex-1">{children}</div>
       </div>
     </div>
   );
@@ -263,12 +263,12 @@ export const PageHeader: React.FC<{
   description?: string;
   actions?: React.ReactNode;
 }> = ({ title, description, actions }) => (
-  <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 mb-6 border-b border-slate-200 no-print">
+  <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 sm:gap-4 pb-4 sm:pb-5 mb-4 sm:mb-6 border-b border-slate-200 no-print">
     <div className="min-w-0">
-      <h1 className="text-2xl font-bold tracking-tight text-slate-900">{title}</h1>
-      {description && <p className="text-sm text-slate-500 mt-1">{description}</p>}
+      <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">{title}</h1>
+      {description && <p className="text-xs sm:text-sm text-slate-500 mt-1">{description}</p>}
     </div>
-    {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
+    {actions && <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">{actions}</div>}
   </div>
 );
 
@@ -279,7 +279,7 @@ export const ToastContainer: React.FC<{
   if (toasts.length === 0) return null;
   return (
     <div
-      className="fixed bottom-5 right-5 z-[60] flex flex-col gap-2 max-w-sm w-full pointer-events-none no-print"
+      className="fixed bottom-3 left-3 right-3 sm:bottom-5 sm:left-auto sm:right-5 z-[60] flex flex-col gap-2 sm:max-w-sm sm:w-full pointer-events-none no-print"
       aria-live="polite"
     >
       {toasts.map((t) => (
@@ -321,10 +321,10 @@ export const inputClass =
 export const labelClass = 'block text-xs font-medium text-slate-700 mb-1.5';
 
 export const primaryBtnClass =
-  'inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#0B2239] rounded-md hover:bg-[#123557] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] focus-visible:ring-offset-1 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50';
+  'inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[40px] sm:min-h-0 text-xs font-medium text-white bg-[#0B2239] rounded-md hover:bg-[#123557] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] focus-visible:ring-offset-1 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50';
 
 export const greenBtnClass =
-  'inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#15803D] rounded-md hover:bg-[#166534] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] focus-visible:ring-offset-1 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50';
+  'inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[40px] sm:min-h-0 text-xs font-semibold text-white bg-[#15803D] rounded-md hover:bg-[#166534] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] focus-visible:ring-offset-1 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50';
 
 export const secondaryBtnClass =
-  'inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B2239]/30 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50';
+  'inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[40px] sm:min-h-0 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B2239]/30 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50';

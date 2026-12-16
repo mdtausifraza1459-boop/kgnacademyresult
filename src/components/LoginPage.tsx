@@ -236,7 +236,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialRole, onBackHome })
   const showAdminBootstrap = selectedRole === 'SUPER_ADMIN' && needsBootstrap;
 
   return (
-    <div className="relative min-h-screen bg-[#FAFAFA] text-slate-900 flex flex-col justify-between p-4 sm:p-8 overflow-x-hidden">
+    <div className="relative min-h-screen bg-[#FAFAFA] text-slate-900 flex flex-col justify-between p-3 sm:p-8 overflow-x-hidden">
       {/* Subtle Full-Page Transparent School Logo Watermark */}
       <div
         className="fixed inset-0 z-0 pointer-events-none select-none flex items-center justify-center p-6"
@@ -246,13 +246,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialRole, onBackHome })
           src={logoSrc}
           alt=""
           referrerPolicy="no-referrer"
-          className="w-[420px] h-[420px] sm:w-[560px] sm:h-[560px] max-w-[90vw] max-h-[82vh] object-contain rounded-full opacity-[0.04]"
+          className="w-[320px] h-[320px] sm:w-[560px] sm:h-[560px] max-w-[90vw] max-h-[82vh] object-contain rounded-full opacity-[0.04]"
         />
       </div>
 
       {/* Top Institutional Bar (Matching Reference Login Page Layout) */}
-      <header className="relative z-10 flex items-center justify-between gap-4 max-w-5xl w-full mx-auto">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="relative z-10 flex items-center justify-between gap-2.5 sm:gap-4 max-w-5xl w-full mx-auto">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
           <SchoolLogo
             hasCustomLogo={brand.hasCustomLogo}
             logoVersion={brand.logoVersion}
@@ -271,7 +271,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialRole, onBackHome })
           <button
             type="button"
             onClick={onBackHome}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-[#0B2239] hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+            className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 min-h-[40px] rounded-lg border border-slate-200 bg-white text-xs font-semibold text-[#0B2239] hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
           >
             <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Home</span>
@@ -280,11 +280,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialRole, onBackHome })
       </header>
 
       {/* Centered Portal Authentication Card */}
-      <main className="relative z-10 w-full max-w-md mx-auto my-8">
+      <main className="relative z-10 w-full max-w-md mx-auto my-5 sm:my-8">
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           <div className="h-1.5 bg-gradient-to-r from-[#0B2239] via-[#123557] to-[#16A34A]" />
 
-          <div className="p-6 sm:p-8">
+          <div className="p-4 sm:p-8">
             {/* School Crest Above Portal Title */}
             <div className="text-center mb-5">
               <div className="flex justify-center mb-3">
@@ -321,7 +321,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialRole, onBackHome })
                     role="tab"
                     aria-selected={active}
                     onClick={() => selectPortalRole(tab.code, true)}
-                    className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer min-h-[38px] ${
+                    className={`flex items-center justify-center gap-1 sm:gap-1.5 py-2 px-1.5 sm:px-2.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer min-h-[42px] ${
                       active
                         ? tab.code === 'STUDENT'
                           ? 'bg-[#15803D] text-white shadow-xs'

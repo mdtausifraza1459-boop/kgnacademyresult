@@ -496,43 +496,45 @@ export const TeacherPortal: React.FC<{
                   No subjects or classes have been assigned to you yet. Contact the Super Admin.
                 </div>
               ) : (
-                <table className="w-full text-xs">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                    <tr>
-                      <th className="px-4 py-2.5 text-left font-semibold">Subject</th>
-                      <th className="px-4 py-2.5 text-left font-semibold">Class</th>
-                      <th className="px-4 py-2.5 text-left font-semibold">Session</th>
-                      <th className="px-4 py-2.5 text-right font-semibold">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {dash.assignments.map((a) => (
-                      <tr key={a.id} className="hover:bg-slate-50/70">
-                        <td className="px-4 py-2.5 font-medium text-slate-900">
-                          {a.subject_name}{' '}
-                          <span className="font-mono text-slate-400">({a.subject_code})</span>
-                        </td>
-                        <td className="px-4 py-2.5 text-slate-700">
-                          {a.class_name}
-                          {a.section_name ? `, Section ${a.section_name}` : ' (All Sections)'}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-slate-600">{a.session_name}</td>
-                        <td className="px-4 py-2.5 text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedAssignmentId(String(a.id));
-                              onNavigate('marks');
-                            }}
-                            className="font-medium text-[#143554] hover:underline"
-                          >
-                            Enter Marks
-                          </button>
-                        </td>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                      <tr>
+                        <th className="px-4 py-2.5 text-left font-semibold whitespace-nowrap">Subject</th>
+                        <th className="px-4 py-2.5 text-left font-semibold whitespace-nowrap">Class</th>
+                        <th className="px-4 py-2.5 text-left font-semibold whitespace-nowrap">Session</th>
+                        <th className="px-4 py-2.5 text-right font-semibold whitespace-nowrap">Action</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {dash.assignments.map((a) => (
+                        <tr key={a.id} className="hover:bg-slate-50/70">
+                          <td className="px-4 py-2.5 font-medium text-slate-900 whitespace-nowrap">
+                            {a.subject_name}{' '}
+                            <span className="font-mono text-slate-400">({a.subject_code})</span>
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-700 whitespace-nowrap">
+                            {a.class_name}
+                            {a.section_name ? `, Section ${a.section_name}` : ' (All Sections)'}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-slate-600 whitespace-nowrap">{a.session_name}</td>
+                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedAssignmentId(String(a.id));
+                                onNavigate('marks');
+                              }}
+                              className="font-medium text-[#143554] hover:underline"
+                            >
+                              Enter Marks
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </section>
           </>
@@ -557,38 +559,40 @@ export const TeacherPortal: React.FC<{
         ) : (
           <>
             <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-              <table className="w-full text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                  <tr>
-                    <th className="px-4 py-3 text-left font-semibold">Subject</th>
-                    <th className="px-4 py-3 text-left font-semibold">Class &amp; Section</th>
-                    <th className="px-4 py-3 text-left font-semibold">Academic Session</th>
-                    <th className="px-4 py-3 text-right font-semibold">Students</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {assignments.map((a) => (
-                    <tr key={a.id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-2.5 font-medium text-slate-900">
-                        {a.subject_name}{' '}
-                        <span className="font-mono text-slate-400">({a.subject_code})</span>
-                      </td>
-                      <td className="px-4 py-2.5 text-slate-700">
-                        {a.class_name}
-                        {a.section_name ? `, Section ${a.section_name}` : ' (All Sections)'}
-                      </td>
-                      <td className="px-4 py-2.5 font-mono text-slate-600">{a.session_name}</td>
-                      <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-800">
-                        {a.student_count ?? 0}
-                      </td>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <tr>
+                      <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Subject</th>
+                      <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Class &amp; Section</th>
+                      <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Academic Session</th>
+                      <th className="px-4 py-3 text-right font-semibold whitespace-nowrap">Students</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {assignments.map((a) => (
+                      <tr key={a.id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-2.5 font-medium text-slate-900 whitespace-nowrap">
+                          {a.subject_name}{' '}
+                          <span className="font-mono text-slate-400">({a.subject_code})</span>
+                        </td>
+                        <td className="px-4 py-2.5 text-slate-700 whitespace-nowrap">
+                          {a.class_name}
+                          {a.section_name ? `, Section ${a.section_name}` : ' (All Sections)'}
+                        </td>
+                        <td className="px-4 py-2.5 font-mono text-slate-600 whitespace-nowrap">{a.session_name}</td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
+                          {a.student_count ?? 0}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
 
             <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-              <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <Users className="w-4 h-4 text-slate-500" />
                   <h2 className="text-sm font-semibold text-slate-900">Enrolled Students</h2>
@@ -596,7 +600,7 @@ export const TeacherPortal: React.FC<{
                 <select
                   value={selectedRosterKey}
                   onChange={(e) => setSelectedRosterKey(e.target.value)}
-                  className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                  className="w-full sm:w-auto max-w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                 >
                   {distinctClasses.map((dc) => (
                     <option key={dc.key} value={dc.key}>
@@ -1078,7 +1082,7 @@ export const TeacherPortal: React.FC<{
       />
 
       {profile && (
-        <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-5">
+        <div className="bg-white border border-slate-200 rounded-lg p-4 sm:p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-100">
             <div className="flex items-center gap-4">
               <div className="flex flex-col items-center gap-1.5 shrink-0">
@@ -1276,7 +1280,7 @@ export const TeacherPortal: React.FC<{
 
       <form
         onSubmit={handleSavePassword}
-        className="bg-white border border-slate-200 rounded-lg p-6 space-y-4"
+        className="bg-white border border-slate-200 rounded-lg p-4 sm:p-6 space-y-4"
       >
         <h2 className="text-sm font-semibold text-slate-900">Change Password</h2>
         <div>

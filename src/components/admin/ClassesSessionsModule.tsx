@@ -747,7 +747,7 @@ export const ClassesSessionsModule: React.FC = () => {
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className={labelClass}>Start Date</label>
               <input
@@ -838,8 +838,8 @@ export const ClassesSessionsModule: React.FC = () => {
         maxWidthClass="max-w-md"
       >
         <form onSubmit={handleSaveClass} className="space-y-4">
-          <div className="grid grid-cols-3 gap-4">
-            <div className="col-span-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="sm:col-span-2">
               <label className={labelClass}>Class Name *</label>
               <input
                 type="text"

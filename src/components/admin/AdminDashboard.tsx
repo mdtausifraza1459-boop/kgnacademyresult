@@ -200,9 +200,9 @@ export const AdminDashboard: React.FC<{ onNavigate: (tab: string) => void }> = (
   return (
     <div className="space-y-6">
       {/* Official KGN Academy Branded Header Banner */}
-      <section className="bg-[#0B2239] text-white rounded-lg border-b-[4px] border-[#16A34A] px-5 sm:px-7 py-5 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm">
-        <div className="flex items-center gap-4 min-w-0">
-          <div className="w-16 h-16 rounded-full bg-white p-1 ring-2 ring-[#22C55E] shrink-0 flex items-center justify-center">
+      <section className="bg-[#0B2239] text-white rounded-lg border-b-[4px] border-[#16A34A] px-4 sm:px-7 py-4 sm:py-5 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm">
+        <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+          <div className="w-12 h-12 sm:w-16 sm:h-16 rounded-full bg-white p-1 ring-2 ring-[#22C55E] shrink-0 flex items-center justify-center">
             <SchoolLogo
               hasCustomLogo={brand.hasCustomLogo}
               logoVersion={brand.logoVersion}
@@ -214,7 +214,7 @@ export const AdminDashboard: React.FC<{ onNavigate: (tab: string) => void }> = (
             <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-emerald-300">
               Admin Dashboard · BERMA
             </p>
-            <h1 className="font-display text-xl sm:text-2xl font-extrabold tracking-wide text-white truncate">
+            <h1 className="font-display text-lg sm:text-2xl font-extrabold tracking-wide text-white truncate">
               {displaySchoolTitle}
             </h1>
             <p className="text-xs text-slate-200/90 mt-0.5 flex items-center gap-1.5">
@@ -241,7 +241,7 @@ export const AdminDashboard: React.FC<{ onNavigate: (tab: string) => void }> = (
           <button
             type="button"
             onClick={load}
-            className="inline-flex items-center justify-center px-3.5 py-2.5 text-xs font-medium text-white bg-white/10 hover:bg-white/18 border border-white/20 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center justify-center px-3.5 py-2.5 min-h-[40px] sm:min-h-0 text-xs font-medium text-white bg-white/10 hover:bg-white/18 border border-white/20 rounded-md transition-colors whitespace-nowrap cursor-pointer"
           >
             Refresh
           </button>
@@ -519,7 +519,7 @@ export const AdminDashboard: React.FC<{ onNavigate: (tab: string) => void }> = (
           : credentials;
         return (
           <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="px-4 sm:px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <div className="flex items-center gap-2">
                   <KeyRound className="w-4 h-4 text-[#15803D]" aria-hidden="true" />
@@ -531,21 +531,21 @@ export const AdminDashboard: React.FC<{ onNavigate: (tab: string) => void }> = (
                   All student lowercase login usernames and passwords (name / kgn + admission no.).
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                <div className="relative flex-1 sm:flex-initial min-w-[160px]">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={credSearch}
                     onChange={(e) => setCredSearch(e.target.value)}
                     placeholder="Search student, class, adm no..."
-                    className={`${inputClass} pl-8 py-1.5 text-xs w-56`}
+                    className={`${inputClass} pl-8 py-1.5 text-xs w-full sm:w-56`}
                   />
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowDashPass((v) => !v)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] sm:min-h-0 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
                 >
                   {showDashPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                   <span>{showDashPass ? 'Hide' : 'Show'}</span>
