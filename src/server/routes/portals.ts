@@ -9,6 +9,7 @@ import {
   resolveGrade,
   roundPercentage,
 } from '../academics.ts';
+import { deleteMediaFile, saveBase64Image } from '../media.ts';
 
 // ===========================================================================
 // TEACHER PORTAL ROUTER (Strict server-side assignment verification)
@@ -929,8 +930,14 @@ teacherRouter.put('/profile', async (req: AuthedRequest, res) => {
     res.status(404).json({ error: 'Teacher profile not found.' });
     return;
   }
-  const { phone, email, address, qualification } = req.body ?? {};
+  const { fullName, phone, email, address, qualification } = req.body ?? {};
+  const cleanName = typeof fullName === 'string' ? fullName.trim() : '';
   const cleanEmail = typeof email === 'string' ? email.trim() : '';
+
+  if (fullName !== undefined && (cleanName.length < 2 || cleanName.length > 100)) {
+    res.status(400).json({ error: 'Full name must be between 2 and 100 characters.' });
+    return;
+  }
   if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
     res.status(400).json({ error: 'Please provide a valid email address.' });
     return;
@@ -938,10 +945,22 @@ teacherRouter.put('/profile', async (req: AuthedRequest, res) => {
 
   try {
     const sb = getSupabase();
+    const { data: currentRow } = await sb
+      .from('teachers')
+      .select('full_name')
+      .eq('id', teacherId)
+      .maybeSingle();
+    if (!currentRow) {
+      res.status(404).json({ error: 'Teacher profile not found.' });
+      return;
+    }
+
+    const finalName = cleanName || String(currentRow.full_name);
     const now = new Date().toISOString();
-    await sb
+    const { error: tErr } = await sb
       .from('teachers')
       .update({
+        full_name: finalName,
         phone: typeof phone === 'string' ? phone.trim().slice(0, 40) : '',
         email: cleanEmail,
         address: typeof address === 'string' ? address.trim().slice(0, 300) : '',
@@ -949,11 +968,17 @@ teacherRouter.put('/profile', async (req: AuthedRequest, res) => {
         updated_at: now,
       })
       .eq('id', teacherId);
+    if (tErr) throw new SupabaseQueryError(tErr.message, tErr.code);
 
-    await sb
+    const { error: uErr } = await sb
       .from('users')
-      .update({ email: cleanEmail || null, updated_at: now })
+      .update({
+        full_name: finalName,
+        email: cleanEmail || null,
+        updated_at: now,
+      })
       .eq('id', req.auth!.userId);
+    if (uErr) throw new SupabaseQueryError(uErr.message, uErr.code);
 
     await logActivity({
       actorUserId: req.auth!.userId,
@@ -962,13 +987,122 @@ teacherRouter.put('/profile', async (req: AuthedRequest, res) => {
       action: 'UPDATE_OWN_PROFILE',
       entityType: 'teacher',
       entityId: teacherId,
-      summary: `Teacher ${req.auth!.username} updated permitted contact details.`,
+      summary: `Teacher ${req.auth!.username} updated their profile details.`,
       ipAddress: getClientIp(req),
     });
 
-    res.json({ ok: true });
+    res.json({ ok: true, fullName: finalName });
   } catch (err) {
     handleRouteError(res, err, 'Failed to update profile.');
+  }
+});
+
+teacherRouter.post('/profile/photo', async (req: AuthedRequest, res) => {
+  const teacherId = req.auth!.teacherId;
+  if (!teacherId) {
+    res.status(404).json({ error: 'Teacher profile not found.' });
+    return;
+  }
+  const { photoDataUrl } = req.body ?? {};
+  if (typeof photoDataUrl !== 'string' || !photoDataUrl) {
+    res.status(400).json({ error: 'Photo data is required.' });
+    return;
+  }
+
+  let saved: { filename: string; mimeType: string; fileSize: number } | null = null;
+  try {
+    const sb = getSupabase();
+    const { data: existing, error: exErr } = await sb
+      .from('teachers')
+      .select('id, photo_filename')
+      .eq('id', teacherId)
+      .maybeSingle();
+    if (exErr) throw new SupabaseQueryError(exErr.message, exErr.code);
+    if (!existing) {
+      res.status(404).json({ error: 'Teacher profile not found.' });
+      return;
+    }
+
+    try {
+      saved = await saveBase64Image('teachers', photoDataUrl);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid image upload.' });
+      return;
+    }
+
+    const { error: updErr } = await sb
+      .from('teachers')
+      .update({
+        photo_filename: saved.filename,
+        photo_mime_type: saved.mimeType,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', teacherId);
+    if (updErr) throw new SupabaseQueryError(updErr.message, updErr.code);
+
+    if (existing.photo_filename) {
+      await deleteMediaFile('teachers', existing.photo_filename);
+    }
+
+    await logActivity({
+      actorUserId: req.auth!.userId,
+      actorUsername: req.auth!.username,
+      actorRole: 'TEACHER',
+      action: 'UPLOAD_OWN_PHOTO',
+      entityType: 'teacher',
+      entityId: teacherId,
+      summary: `Teacher ${req.auth!.username} updated their profile photograph.`,
+      ipAddress: getClientIp(req),
+    });
+
+    res.json({ ok: true, hasPhoto: true });
+  } catch (err) {
+    if (saved) await deleteMediaFile('teachers', saved.filename);
+    handleRouteError(res, err, 'Failed to save profile photograph.');
+  }
+});
+
+teacherRouter.delete('/profile/photo', async (req: AuthedRequest, res) => {
+  const teacherId = req.auth!.teacherId;
+  if (!teacherId) {
+    res.status(404).json({ error: 'Teacher profile not found.' });
+    return;
+  }
+  try {
+    const sb = getSupabase();
+    const { data: existing } = await sb
+      .from('teachers')
+      .select('photo_filename')
+      .eq('id', teacherId)
+      .maybeSingle();
+
+    await sb
+      .from('teachers')
+      .update({
+        photo_filename: null,
+        photo_mime_type: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', teacherId);
+
+    if (existing?.photo_filename) {
+      await deleteMediaFile('teachers', existing.photo_filename);
+    }
+
+    await logActivity({
+      actorUserId: req.auth!.userId,
+      actorUsername: req.auth!.username,
+      actorRole: 'TEACHER',
+      action: 'REMOVE_OWN_PHOTO',
+      entityType: 'teacher',
+      entityId: teacherId,
+      summary: `Teacher ${req.auth!.username} removed their profile photograph.`,
+      ipAddress: getClientIp(req),
+    });
+
+    res.json({ ok: true, hasPhoto: false });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to remove profile photograph.');
   }
 });
 
@@ -1053,6 +1187,195 @@ studentRouter.get('/profile', async (req: AuthedRequest, res) => {
     res.json({ profile, enrollments });
   } catch (err) {
     handleRouteError(res, err, 'Failed to load student profile.');
+  }
+});
+
+studentRouter.put('/profile', async (req: AuthedRequest, res) => {
+  const studentId = req.auth!.studentId;
+  if (!studentId) {
+    res.status(404).json({ error: 'Student profile not found.' });
+    return;
+  }
+
+  const { fullName, dateOfBirth, gender, guardianName, guardianPhone, address } = req.body ?? {};
+  const cleanName = typeof fullName === 'string' ? fullName.trim() : '';
+  if (cleanName.length < 2 || cleanName.length > 100) {
+    res.status(400).json({ error: 'Full name must be between 2 and 100 characters.' });
+    return;
+  }
+
+  const cleanDob = typeof dateOfBirth === 'string' ? dateOfBirth.trim() : '';
+  if (cleanDob && !/^\d{4}-\d{2}-\d{2}$/.test(cleanDob)) {
+    res.status(400).json({ error: 'Date of birth must be in YYYY-MM-DD format.' });
+    return;
+  }
+
+  const cleanGender = typeof gender === 'string' ? gender.trim() : '';
+  if (cleanGender && !['Male', 'Female', 'Other'].includes(cleanGender)) {
+    res.status(400).json({ error: 'Invalid gender selection.' });
+    return;
+  }
+
+  const cleanGuardianName = typeof guardianName === 'string' ? guardianName.trim().slice(0, 100) : '';
+  const cleanGuardianPhone = typeof guardianPhone === 'string' ? guardianPhone.trim().slice(0, 30) : '';
+  const cleanAddress = typeof address === 'string' ? address.trim().slice(0, 300) : '';
+
+  try {
+    const sb = getSupabase();
+    const { data: existing } = await sb
+      .from('students')
+      .select('id')
+      .eq('id', studentId)
+      .maybeSingle();
+    if (!existing) {
+      res.status(404).json({ error: 'Student profile not found.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const { error: stErr } = await sb
+      .from('students')
+      .update({
+        full_name: cleanName,
+        date_of_birth: cleanDob || null,
+        gender: cleanGender || null,
+        guardian_name: cleanGuardianName,
+        guardian_phone: cleanGuardianPhone,
+        address: cleanAddress,
+        updated_at: now,
+      })
+      .eq('id', studentId);
+    if (stErr) throw new SupabaseQueryError(stErr.message, stErr.code);
+
+    const { error: uErr } = await sb
+      .from('users')
+      .update({ full_name: cleanName, updated_at: now })
+      .eq('id', req.auth!.userId);
+    if (uErr) throw new SupabaseQueryError(uErr.message, uErr.code);
+
+    await logActivity({
+      actorUserId: req.auth!.userId,
+      actorUsername: req.auth!.username,
+      actorRole: 'STUDENT',
+      action: 'UPDATE_OWN_PROFILE',
+      entityType: 'student',
+      entityId: studentId,
+      summary: `Student ${req.auth!.username} updated their personal profile details.`,
+      ipAddress: getClientIp(req),
+    });
+
+    res.json({ ok: true, fullName: cleanName });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to update student profile.');
+  }
+});
+
+studentRouter.post('/profile/photo', async (req: AuthedRequest, res) => {
+  const studentId = req.auth!.studentId;
+  if (!studentId) {
+    res.status(404).json({ error: 'Student profile not found.' });
+    return;
+  }
+  const { photoDataUrl } = req.body ?? {};
+  if (typeof photoDataUrl !== 'string' || !photoDataUrl) {
+    res.status(400).json({ error: 'Photo data is required.' });
+    return;
+  }
+
+  let saved: { filename: string; mimeType: string; fileSize: number } | null = null;
+  try {
+    const sb = getSupabase();
+    const { data: st } = await sb
+      .from('students')
+      .select('id')
+      .eq('id', studentId)
+      .maybeSingle();
+    if (!st) {
+      res.status(404).json({ error: 'Student profile not found.' });
+      return;
+    }
+
+    try {
+      saved = await saveBase64Image('students', photoDataUrl);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid image upload.' });
+      return;
+    }
+
+    const { data: prev } = await sb
+      .from('student_photographs')
+      .select('storage_filename')
+      .eq('student_id', studentId)
+      .maybeSingle();
+
+    const { error: upsErr } = await sb.from('student_photographs').upsert(
+      {
+        student_id: studentId,
+        storage_filename: saved.filename,
+        mime_type: saved.mimeType,
+        file_size: saved.fileSize,
+        uploaded_by: req.auth!.userId,
+        uploaded_at: new Date().toISOString(),
+      },
+      { onConflict: 'student_id' }
+    );
+    if (upsErr) throw new SupabaseQueryError(upsErr.message, upsErr.code);
+
+    if (prev?.storage_filename) {
+      await deleteMediaFile('students', prev.storage_filename);
+    }
+
+    await logActivity({
+      actorUserId: req.auth!.userId,
+      actorUsername: req.auth!.username,
+      actorRole: 'STUDENT',
+      action: 'UPLOAD_OWN_PHOTO',
+      entityType: 'student',
+      entityId: studentId,
+      summary: `Student ${req.auth!.username} updated their profile photograph.`,
+      ipAddress: getClientIp(req),
+    });
+
+    res.json({ ok: true, hasPhoto: true });
+  } catch (err) {
+    if (saved) await deleteMediaFile('students', saved.filename);
+    handleRouteError(res, err, 'Failed to save profile photograph.');
+  }
+});
+
+studentRouter.delete('/profile/photo', async (req: AuthedRequest, res) => {
+  const studentId = req.auth!.studentId;
+  if (!studentId) {
+    res.status(404).json({ error: 'Student profile not found.' });
+    return;
+  }
+  try {
+    const sb = getSupabase();
+    const { data: prev } = await sb
+      .from('student_photographs')
+      .select('storage_filename')
+      .eq('student_id', studentId)
+      .maybeSingle();
+
+    await sb.from('student_photographs').delete().eq('student_id', studentId);
+    if (prev?.storage_filename) {
+      await deleteMediaFile('students', prev.storage_filename);
+    }
+
+    await logActivity({
+      actorUserId: req.auth!.userId,
+      actorUsername: req.auth!.username,
+      actorRole: 'STUDENT',
+      action: 'REMOVE_OWN_PHOTO',
+      entityType: 'student',
+      entityId: studentId,
+      summary: `Student ${req.auth!.username} removed their profile photograph.`,
+      ipAddress: getClientIp(req),
+    });
+
+    res.json({ ok: true, hasPhoto: false });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to remove profile photograph.');
   }
 });
 

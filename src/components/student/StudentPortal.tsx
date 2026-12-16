@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Award, Eye, EyeOff, FileText, KeyRound, Printer } from 'lucide-react';
-import { apiRequest, formatDate, formatNum, formatPercent } from '../../lib/api';
+import { Award, Eye, EyeOff, FileText, KeyRound, Pencil, Printer, Save, Trash2, Upload } from 'lucide-react';
+import { apiRequest, formatDate, formatNum, formatPercent, readImageFileAsDataUrl } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import type { ReportCardPayload } from '../../types';
 import { ProtectedImage } from '../ProtectedImage';
@@ -73,7 +73,8 @@ export const StudentPortal: React.FC<{
   activeTab: string;
   onNavigate: (tab: string) => void;
 }> = ({ activeTab, onNavigate }) => {
-  const { notify, brand, mediaVersion, markPasswordChanged } = useAuth();
+  const { notify, brand, mediaVersion, bumpMediaVersion, markPasswordChanged, updateUserFullName } =
+    useAuth();
   const [profileData, setProfileData] = useState<StudentProfileData | null>(null);
   const [results, setResults] = useState<PublishedResultRow[]>([]);
   const [examFilter, setExamFilter] = useState<'ALL' | 'HALF_YEARLY' | 'SECOND_EXAM' | 'ANNUAL'>('ALL');
@@ -81,6 +82,18 @@ export const StudentPortal: React.FC<{
   const [reportCard, setReportCard] = useState<ReportCardPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [cardLoading, setCardLoading] = useState(false);
+
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [profileForm, setProfileForm] = useState({
+    fullName: '',
+    dateOfBirth: '',
+    gender: '',
+    guardianName: '',
+    guardianPhone: '',
+    address: '',
+  });
 
   const [pwForm, setPwForm] = useState({
     currentPassword: '',
@@ -90,6 +103,17 @@ export const StudentPortal: React.FC<{
   const [showPwFields, setShowPwFields] = useState(false);
   const [savingPw, setSavingPw] = useState(false);
 
+  const syncProfileForm = useCallback((p: StudentProfileData['profile']) => {
+    setProfileForm({
+      fullName: p.full_name || '',
+      dateOfBirth: p.date_of_birth ? p.date_of_birth.slice(0, 10) : '',
+      gender: p.gender || '',
+      guardianName: p.guardian_name || '',
+      guardianPhone: p.guardian_phone || '',
+      address: p.address || '',
+    });
+  }, []);
+
   const loadBase = useCallback(async () => {
     setLoading(true);
     try {
@@ -98,6 +122,7 @@ export const StudentPortal: React.FC<{
         apiRequest<{ results: PublishedResultRow[] }>('/api/student/results'),
       ]);
       setProfileData(pRes);
+      if (pRes.profile) syncProfileForm(pRes.profile);
       setResults(rRes.results);
       if (rRes.results[0]) {
         const key = `${rRes.results[0].academic_session_id}:${rRes.results[0].examination_id}`;
@@ -152,6 +177,64 @@ export const StudentPortal: React.FC<{
       notify('error', err instanceof Error ? err.message : 'Unable to update password.');
     } finally {
       setSavingPw(false);
+    }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingProfile(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; fullName: string }>('/api/student/profile', {
+        method: 'PUT',
+        body: {
+          fullName: profileForm.fullName.trim(),
+          dateOfBirth: profileForm.dateOfBirth,
+          gender: profileForm.gender,
+          guardianName: profileForm.guardianName.trim(),
+          guardianPhone: profileForm.guardianPhone.trim(),
+          address: profileForm.address.trim(),
+        },
+      });
+      if (res.fullName) updateUserFullName(res.fullName);
+      setEditingProfile(false);
+      notify('success', 'Your profile details have been updated.');
+      await loadBase();
+    } catch (err: unknown) {
+      notify('error', err instanceof Error ? err.message : 'Unable to update profile.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handlePhotoUpload = async (file: File) => {
+    setPhotoBusy(true);
+    try {
+      const photoDataUrl = await readImageFileAsDataUrl(file);
+      await apiRequest('/api/student/profile/photo', {
+        method: 'POST',
+        body: { photoDataUrl },
+      });
+      bumpMediaVersion();
+      notify('success', 'Profile photo updated.');
+      await loadBase();
+    } catch (err: unknown) {
+      notify('error', err instanceof Error ? err.message : 'Unable to upload photo.');
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
+
+  const handlePhotoRemove = async () => {
+    setPhotoBusy(true);
+    try {
+      await apiRequest('/api/student/profile/photo', { method: 'DELETE' });
+      bumpMediaVersion();
+      notify('success', 'Profile photo removed.');
+      await loadBase();
+    } catch (err: unknown) {
+      notify('error', err instanceof Error ? err.message : 'Unable to remove photo.');
+    } finally {
+      setPhotoBusy(false);
     }
   };
 
@@ -278,69 +361,235 @@ export const StudentPortal: React.FC<{
             </div>
 
             <section className="bg-white border border-slate-200 rounded-lg p-6 flex flex-col sm:flex-row gap-6">
-              <div className="w-32 h-40 rounded-md overflow-hidden border border-slate-300 bg-slate-50 shrink-0 mx-auto sm:mx-0">
-                <ProtectedImage
-                  src={`/api/media/students/${p.id}`}
-                  alt={`Photograph of ${p.full_name}`}
-                  hasImage={Boolean(p.has_photo)}
-                  version={mediaVersion}
-                  fallbackLogoSrc={schoolLogoUrl}
-                  placeholderLabel="KGN Academy"
-                />
+              <div className="flex flex-col items-center gap-2 shrink-0 mx-auto sm:mx-0">
+                <div className="w-32 h-40 rounded-md overflow-hidden border border-slate-300 bg-slate-50">
+                  <ProtectedImage
+                    src={`/api/media/students/${p.id}`}
+                    alt={`Photograph of ${p.full_name}`}
+                    hasImage={Boolean(p.has_photo)}
+                    version={mediaVersion}
+                    fallbackLogoSrc={schoolLogoUrl}
+                    placeholderLabel="KGN Academy"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <label className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#0B2239] bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded cursor-pointer">
+                    <Upload className="w-3 h-3" />
+                    <span>{photoBusy ? 'Saving...' : p.has_photo ? 'Change Photo' : 'Upload Photo'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      disabled={photoBusy}
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handlePhotoUpload(f);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {Boolean(p.has_photo) && (
+                    <button
+                      type="button"
+                      disabled={photoBusy}
+                      onClick={handlePhotoRemove}
+                      className="inline-flex items-center p-1 text-red-700 bg-white border border-red-200 rounded hover:bg-red-50 cursor-pointer"
+                      aria-label="Remove profile photo"
+                      title="Remove Photo"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
               </div>
+
               <div className="flex-1 space-y-4">
-                <div className="pb-3 border-b border-slate-100">
-                  <h2 className="font-display text-xl font-bold text-slate-900">{p.full_name}</h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    <span className="font-mono">{p.student_code}</span>
-                    <span className="mx-2 text-slate-300">·</span>
-                    <span>
-                      {p.class_name || '—'}
-                      {p.section_name ? `, Section ${p.section_name}` : ''}
-                    </span>
-                    <span className="mx-2 text-slate-300">·</span>
-                    <StatusText status={p.status} />
-                  </p>
+                <div className="pb-3 border-b border-slate-100 flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-xl font-bold text-slate-900">{p.full_name}</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      <span className="font-mono">{p.student_code}</span>
+                      <span className="mx-2 text-slate-300">·</span>
+                      <span>
+                        {p.class_name || '—'}
+                        {p.section_name ? `, Section ${p.section_name}` : ''}
+                      </span>
+                      <span className="mx-2 text-slate-300">·</span>
+                      <StatusText status={p.status} />
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (editingProfile) {
+                        syncProfileForm(p);
+                        setEditingProfile(false);
+                      } else {
+                        syncProfileForm(p);
+                        setEditingProfile(true);
+                      }
+                    }}
+                    className={editingProfile ? secondaryBtnClass : primaryBtnClass}
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>{editingProfile ? 'Cancel Edit' : 'Edit Profile'}</span>
+                  </button>
                 </div>
 
-                <div className="grid grid-cols-2 md:grid-cols-3 gap-x-6 gap-y-3 text-xs">
-                  <div>
-                    <p className="text-slate-500">Admission Number</p>
-                    <p className="font-mono font-semibold text-slate-900 mt-0.5">
-                      {p.admission_number}
-                    </p>
+                {editingProfile ? (
+                  <form onSubmit={handleSaveProfile} className="space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="sm:col-span-2">
+                        <label htmlFor="stu-edit-name" className={labelClass}>
+                          Full Name *
+                        </label>
+                        <input
+                          id="stu-edit-name"
+                          type="text"
+                          required
+                          minLength={2}
+                          maxLength={100}
+                          value={profileForm.fullName}
+                          onChange={(e) => setProfileForm({ ...profileForm, fullName: e.target.value })}
+                          className={inputClass}
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="stu-edit-dob" className={labelClass}>
+                          Date of Birth
+                        </label>
+                        <input
+                          id="stu-edit-dob"
+                          type="date"
+                          value={profileForm.dateOfBirth}
+                          onChange={(e) =>
+                            setProfileForm({ ...profileForm, dateOfBirth: e.target.value })
+                          }
+                          className={inputClass}
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="stu-edit-gender" className={labelClass}>
+                          Gender
+                        </label>
+                        <select
+                          id="stu-edit-gender"
+                          value={profileForm.gender}
+                          onChange={(e) => setProfileForm({ ...profileForm, gender: e.target.value })}
+                          className={inputClass}
+                        >
+                          <option value="">Select</option>
+                          <option value="Male">Male</option>
+                          <option value="Female">Female</option>
+                          <option value="Other">Other</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label htmlFor="stu-edit-gname" className={labelClass}>
+                          Parent / Guardian Name
+                        </label>
+                        <input
+                          id="stu-edit-gname"
+                          type="text"
+                          maxLength={100}
+                          value={profileForm.guardianName}
+                          onChange={(e) =>
+                            setProfileForm({ ...profileForm, guardianName: e.target.value })
+                          }
+                          className={inputClass}
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="stu-edit-gphone" className={labelClass}>
+                          Parent Contact
+                        </label>
+                        <input
+                          id="stu-edit-gphone"
+                          type="text"
+                          maxLength={30}
+                          value={profileForm.guardianPhone}
+                          onChange={(e) =>
+                            setProfileForm({ ...profileForm, guardianPhone: e.target.value })
+                          }
+                          className={inputClass}
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label htmlFor="stu-edit-addr" className={labelClass}>
+                          Address
+                        </label>
+                        <input
+                          id="stu-edit-addr"
+                          type="text"
+                          maxLength={300}
+                          value={profileForm.address}
+                          onChange={(e) => setProfileForm({ ...profileForm, address: e.target.value })}
+                          className={inputClass}
+                        />
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between flex-wrap gap-2 pt-2 border-t border-slate-100">
+                      <p className="text-[11px] text-slate-500">
+                        Class, Roll No., and Admission No. are managed by school administration.
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            syncProfileForm(p);
+                            setEditingProfile(false);
+                          }}
+                          className={secondaryBtnClass}
+                        >
+                          Cancel
+                        </button>
+                        <button type="submit" disabled={savingProfile} className={greenBtnClass}>
+                          <Save className="w-3.5 h-3.5" />
+                          <span>{savingProfile ? 'Saving...' : 'Save Profile'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="grid grid-cols-2 md:grid-cols-3 gap-x-6 gap-y-3 text-xs">
+                    <div>
+                      <p className="text-slate-500">Admission Number</p>
+                      <p className="font-mono font-semibold text-slate-900 mt-0.5">
+                        {p.admission_number}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Roll Number</p>
+                      <p className="font-mono font-semibold text-slate-900 mt-0.5 tabular-nums">
+                        {p.current_roll_number ?? '—'}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Login Username</p>
+                      <p className="font-mono font-semibold text-[#15803D] mt-0.5">{p.username}</p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Date of Birth</p>
+                      <p className="text-slate-800 mt-0.5">{formatDate(p.date_of_birth)}</p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Gender</p>
+                      <p className="text-slate-800 mt-0.5">{p.gender || '—'}</p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Parent / Guardian</p>
+                      <p className="text-slate-800 mt-0.5">{p.guardian_name || '—'}</p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Parent Contact</p>
+                      <p className="font-mono text-slate-800 mt-0.5">{p.guardian_phone || '—'}</p>
+                    </div>
+                    <div className="col-span-2">
+                      <p className="text-slate-500">Address</p>
+                      <p className="text-slate-800 mt-0.5">{p.address || '—'}</p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-slate-500">Roll Number</p>
-                    <p className="font-mono font-semibold text-slate-900 mt-0.5 tabular-nums">
-                      {p.current_roll_number ?? '—'}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500">Login Username</p>
-                    <p className="font-mono font-semibold text-[#15803D] mt-0.5">{p.username}</p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500">Date of Birth</p>
-                    <p className="text-slate-800 mt-0.5">{formatDate(p.date_of_birth)}</p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500">Gender</p>
-                    <p className="text-slate-800 mt-0.5">{p.gender || '—'}</p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500">Parent / Guardian</p>
-                    <p className="text-slate-800 mt-0.5">{p.guardian_name || '—'}</p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500">Parent Contact</p>
-                    <p className="font-mono text-slate-800 mt-0.5">{p.guardian_phone || '—'}</p>
-                  </div>
-                  <div className="col-span-2">
-                    <p className="text-slate-500">Address</p>
-                    <p className="text-slate-800 mt-0.5">{p.address || '—'}</p>
-                  </div>
-                </div>
+                )}
               </div>
             </section>
 

@@ -17,6 +17,7 @@ interface AuthContextValue {
   loginWithToken: (token: string, user: AuthUser) => void;
   logout: () => Promise<void>;
   markPasswordChanged: () => void;
+  updateUserFullName: (fullName: string) => void;
   notify: (type: ToastMessage['type'], message: string) => void;
   dismissToast: (id: number) => void;
 }
@@ -156,6 +157,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser((prev) => (prev ? { ...prev, mustChangePassword: false } : null));
   }, []);
 
+  const updateUserFullName = useCallback((fullName: string) => {
+    setUser((prev) => (prev ? { ...prev, fullName } : null));
+  }, []);
+
   const bumpMediaVersion = useCallback(() => {
     setMediaVersion((v) => v + 1);
   }, []);
@@ -177,6 +182,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         loginWithToken,
         logout,
         markPasswordChanged,
+        updateUserFullName,
         notify,
         dismissToast,
       }}

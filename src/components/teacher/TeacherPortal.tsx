@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Save, Send, KeyRound, Users, Search } from 'lucide-react';
-import { apiRequest, formatNum, formatPercent } from '../../lib/api';
+import { Save, Send, KeyRound, Pencil, Trash2, Upload, Users, Search } from 'lucide-react';
+import { apiRequest, formatNum, formatPercent, readImageFileAsDataUrl } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import type { ExaminationRecord, MarksSheetRow, TeacherAssignmentItem } from '../../types';
 import { ProtectedImage } from '../ProtectedImage';
@@ -44,7 +44,8 @@ export const TeacherPortal: React.FC<{
   activeTab: string;
   onNavigate: (tab: string) => void;
 }> = ({ activeTab, onNavigate }) => {
-  const { notify, mediaVersion, markPasswordChanged } = useAuth();
+  const { notify, mediaVersion, bumpMediaVersion, markPasswordChanged, updateUserFullName } =
+    useAuth();
 
   // Dashboard
   const [dash, setDash] = useState<TeacherDashboardData | null>(null);
@@ -91,12 +92,15 @@ export const TeacherPortal: React.FC<{
     has_photo: number;
   } | null>(null);
   const [profileForm, setProfileForm] = useState({
+    fullName: '',
     qualification: '',
     phone: '',
     email: '',
     address: '',
   });
+  const [editingProfile, setEditingProfile] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState(false);
   const [pwForm, setPwForm] = useState({
     currentPassword: '',
     newPassword: '',
@@ -142,6 +146,7 @@ export const TeacherPortal: React.FC<{
       if (res.profile) {
         setProfile(res.profile);
         setProfileForm({
+          fullName: res.profile.full_name || '',
           qualification: res.profile.qualification || '',
           phone: res.profile.phone || '',
           email: res.profile.email || '',
@@ -160,7 +165,20 @@ export const TeacherPortal: React.FC<{
   }, [activeTab, loadDashboard, loadAssignments, loadProfile]);
 
   // Keep exam selection synced to assignment's session
-  const activeAssignment = assignments.find((a) => String(a.id) === selectedAssignmentId) || null;
+  const activeAssignment =
+    assignments.find((a) => String(a.id) === selectedAssignmentId) || assignments[0] || null;
+  const activeClassKey = activeAssignment
+    ? `${activeAssignment.academic_session_id}:${activeAssignment.class_id}`
+    : '';
+  const classAssignments = activeClassKey
+    ? assignments
+        .filter((a) => `${a.academic_session_id}:${a.class_id}` === activeClassKey)
+        .sort(
+          (a, b) =>
+            a.subject_name.localeCompare(b.subject_name) ||
+            (a.section_name || '').localeCompare(b.section_name || '')
+        )
+    : [];
   const sessionExams = activeAssignment
     ? exams.filter((e) => e.academic_session_id === activeAssignment.academic_session_id)
     : [];
@@ -318,16 +336,56 @@ export const TeacherPortal: React.FC<{
     e.preventDefault();
     setSavingProfile(true);
     try {
-      await apiRequest('/api/teacher/profile', {
+      const res = await apiRequest<{ ok: boolean; fullName?: string }>('/api/teacher/profile', {
         method: 'PUT',
-        body: profileForm,
+        body: {
+          fullName: profileForm.fullName.trim(),
+          qualification: profileForm.qualification.trim(),
+          phone: profileForm.phone.trim(),
+          email: profileForm.email.trim(),
+          address: profileForm.address.trim(),
+        },
       });
-      notify('success', 'Personal details updated.');
+      if (res.fullName) updateUserFullName(res.fullName);
+      setEditingProfile(false);
+      notify('success', 'Profile details updated.');
       loadProfile();
     } catch (err: unknown) {
       notify('error', err instanceof Error ? err.message : 'Failed to update profile.');
     } finally {
       setSavingProfile(false);
+    }
+  };
+
+  const handlePhotoUpload = async (file: File) => {
+    setPhotoBusy(true);
+    try {
+      const photoDataUrl = await readImageFileAsDataUrl(file);
+      await apiRequest('/api/teacher/profile/photo', {
+        method: 'POST',
+        body: { photoDataUrl },
+      });
+      bumpMediaVersion();
+      notify('success', 'Profile photo updated.');
+      loadProfile();
+    } catch (err: unknown) {
+      notify('error', err instanceof Error ? err.message : 'Failed to upload photo.');
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
+
+  const handlePhotoRemove = async () => {
+    setPhotoBusy(true);
+    try {
+      await apiRequest('/api/teacher/profile/photo', { method: 'DELETE' });
+      bumpMediaVersion();
+      notify('success', 'Profile photo removed.');
+      loadProfile();
+    } catch (err: unknown) {
+      notify('error', err instanceof Error ? err.message : 'Failed to remove photo.');
+    } finally {
+      setPhotoBusy(false);
     }
   };
 
@@ -356,16 +414,22 @@ export const TeacherPortal: React.FC<{
     }
   };
 
-  // Distinct assigned classes for roster selector
+  // Distinct assigned classes for roster and marks selectors
   const distinctClasses = Array.from(
     new Map(
-      assignments.map((a) => [
-        `${a.academic_session_id}:${a.class_id}`,
-        {
-          key: `${a.academic_session_id}:${a.class_id}`,
-          label: `${a.class_name} · Session ${a.session_name}`,
-        },
-      ])
+      [...assignments]
+        .sort(
+          (a, b) =>
+            (a.class_numeric_order ?? 999) - (b.class_numeric_order ?? 999) ||
+            a.class_name.localeCompare(b.class_name)
+        )
+        .map((a) => [
+          `${a.academic_session_id}:${a.class_id}`,
+          {
+            key: `${a.academic_session_id}:${a.class_id}`,
+            label: `${a.class_name} · Session ${a.session_name}`,
+          },
+        ])
     ).values()
   );
 
@@ -610,25 +674,64 @@ export const TeacherPortal: React.FC<{
           />
         ) : (
           <>
-            <div className="bg-white border border-slate-200 rounded-lg p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="bg-white border border-slate-200 rounded-lg p-4 grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
-                <label className={labelClass}>Assigned Subject &amp; Class</label>
+                <label htmlFor="teacher-marks-class" className={labelClass}>
+                  Assigned Class
+                </label>
                 <select
-                  value={selectedAssignmentId}
-                  onChange={(e) => setSelectedAssignmentId(e.target.value)}
+                  id="teacher-marks-class"
+                  value={activeClassKey}
+                  onChange={(e) => {
+                    const nextKey = e.target.value;
+                    const candidates = assignments
+                      .filter((a) => `${a.academic_session_id}:${a.class_id}` === nextKey)
+                      .sort(
+                        (a, b) =>
+                          a.subject_name.localeCompare(b.subject_name) ||
+                          (a.section_name || '').localeCompare(b.section_name || '')
+                      );
+                    const preferred =
+                      candidates.find(
+                        (a) => activeAssignment && a.subject_id === activeAssignment.subject_id
+                      ) || candidates[0];
+                    if (preferred) {
+                      setSelectedAssignmentId(String(preferred.id));
+                    }
+                  }}
                   className={inputClass}
                 >
-                  {assignments.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.subject_name} ({a.subject_code}) — {a.class_name}
-                      {a.section_name ? ` Sec ${a.section_name}` : ''} · {a.session_name}
+                  {distinctClasses.map((dc) => (
+                    <option key={dc.key} value={dc.key}>
+                      {dc.label}
                     </option>
                   ))}
                 </select>
               </div>
               <div>
-                <label className={labelClass}>Examination</label>
+                <label htmlFor="teacher-marks-subject" className={labelClass}>
+                  Assigned Subject
+                </label>
                 <select
+                  id="teacher-marks-subject"
+                  value={activeAssignment ? String(activeAssignment.id) : ''}
+                  onChange={(e) => setSelectedAssignmentId(e.target.value)}
+                  className={inputClass}
+                >
+                  {classAssignments.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.subject_name} ({a.subject_code})
+                      {a.section_name ? ` — Sec ${a.section_name}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="teacher-marks-exam" className={labelClass}>
+                  Examination
+                </label>
+                <select
+                  id="teacher-marks-exam"
                   value={selectedExamId}
                   onChange={(e) => setSelectedExamId(e.target.value)}
                   className={inputClass}
@@ -712,7 +815,10 @@ export const TeacherPortal: React.FC<{
                       <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-3">
                           <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700">
-                            <strong className="text-sm text-[#0B2239]">{sheetSubj?.name}</strong>
+                            <strong className="text-sm text-[#0B2239]">
+                              {activeAssignment ? `${activeAssignment.class_name} · ` : ''}
+                              {sheetSubj?.name}
+                            </strong>
                             <span className="text-slate-300">|</span>
                             <label className="inline-flex items-center gap-1.5 font-medium text-slate-700">
                               <span>Total / Out of:</span>
@@ -968,76 +1074,204 @@ export const TeacherPortal: React.FC<{
     <div className="space-y-6 max-w-2xl">
       <PageHeader
         title="Profile & Password"
-        description="Update permitted contact information and manage your login password."
+        description="Edit your personal details, photo, contact information, and login password."
       />
 
       {profile && (
-        <form
-          onSubmit={handleSaveProfile}
-          className="bg-white border border-slate-200 rounded-lg p-6 space-y-4"
-        >
-          <div className="flex items-center gap-4 pb-4 border-b border-slate-100">
-            <div className="w-16 h-16 rounded-md overflow-hidden border border-slate-200 bg-slate-100 shrink-0">
-              <ProtectedImage
-                src={`/api/media/teachers/${profile.id}`}
-                alt={profile.full_name}
-                hasImage={Boolean(profile.has_photo)}
-                version={mediaVersion}
-              />
+        <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-100">
+            <div className="flex items-center gap-4">
+              <div className="flex flex-col items-center gap-1.5 shrink-0">
+                <div className="w-16 h-16 rounded-md overflow-hidden border border-slate-200 bg-slate-100">
+                  <ProtectedImage
+                    src={`/api/media/teachers/${profile.id}`}
+                    alt={profile.full_name}
+                    hasImage={Boolean(profile.has_photo)}
+                    version={mediaVersion}
+                  />
+                </div>
+                <div className="flex items-center gap-1">
+                  <label className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium text-[#0B2239] bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded cursor-pointer">
+                    <Upload className="w-2.5 h-2.5" />
+                    <span>{photoBusy ? '...' : profile.has_photo ? 'Change' : 'Upload'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      disabled={photoBusy}
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handlePhotoUpload(f);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {Boolean(profile.has_photo) && (
+                    <button
+                      type="button"
+                      disabled={photoBusy}
+                      onClick={handlePhotoRemove}
+                      className="inline-flex items-center p-1 text-red-700 bg-white border border-red-200 rounded hover:bg-red-50 cursor-pointer"
+                      aria-label="Remove profile photo"
+                      title="Remove Photo"
+                    >
+                      <Trash2 className="w-2.5 h-2.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div>
+                <p className="font-semibold text-slate-900">{profile.full_name}</p>
+                <p className="text-xs text-slate-500 font-mono">
+                  {profile.teacher_code} · @{profile.username}
+                </p>
+              </div>
             </div>
-            <div>
-              <p className="font-semibold text-slate-900">{profile.full_name}</p>
-              <p className="text-xs text-slate-500 font-mono">
-                {profile.teacher_code} · @{profile.username}
-              </p>
-            </div>
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className={labelClass}>Qualification</label>
-              <input
-                type="text"
-                value={profileForm.qualification}
-                onChange={(e) => setProfileForm({ ...profileForm, qualification: e.target.value })}
-                className={inputClass}
-              />
-            </div>
-            <div>
-              <label className={labelClass}>Phone Number</label>
-              <input
-                type="text"
-                value={profileForm.phone}
-                onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })}
-                className={inputClass}
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label className={labelClass}>Email Address</label>
-              <input
-                type="email"
-                value={profileForm.email}
-                onChange={(e) => setProfileForm({ ...profileForm, email: e.target.value })}
-                className={inputClass}
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label className={labelClass}>Address</label>
-              <input
-                type="text"
-                value={profileForm.address}
-                onChange={(e) => setProfileForm({ ...profileForm, address: e.target.value })}
-                className={inputClass}
-              />
-            </div>
-          </div>
-
-          <div className="flex justify-end pt-2 border-t border-slate-100">
-            <button type="submit" disabled={savingProfile} className={primaryBtnClass}>
-              {savingProfile ? 'Saving...' : 'Save Personal Info'}
+            <button
+              type="button"
+              onClick={() => {
+                if (editingProfile) {
+                  setProfileForm({
+                    fullName: profile.full_name || '',
+                    qualification: profile.qualification || '',
+                    phone: profile.phone || '',
+                    email: profile.email || '',
+                    address: profile.address || '',
+                  });
+                  setEditingProfile(false);
+                } else {
+                  setEditingProfile(true);
+                }
+              }}
+              className={editingProfile ? secondaryBtnClass : primaryBtnClass}
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              <span>{editingProfile ? 'Cancel Edit' : 'Edit Profile'}</span>
             </button>
           </div>
-        </form>
+
+          {editingProfile ? (
+            <form onSubmit={handleSaveProfile} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="sm:col-span-2">
+                  <label htmlFor="tch-edit-name" className={labelClass}>
+                    Full Name *
+                  </label>
+                  <input
+                    id="tch-edit-name"
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={100}
+                    value={profileForm.fullName}
+                    onChange={(e) => setProfileForm({ ...profileForm, fullName: e.target.value })}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="tch-edit-qual" className={labelClass}>
+                    Qualification
+                  </label>
+                  <input
+                    id="tch-edit-qual"
+                    type="text"
+                    maxLength={120}
+                    value={profileForm.qualification}
+                    onChange={(e) =>
+                      setProfileForm({ ...profileForm, qualification: e.target.value })
+                    }
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="tch-edit-phone" className={labelClass}>
+                    Phone Number
+                  </label>
+                  <input
+                    id="tch-edit-phone"
+                    type="text"
+                    maxLength={40}
+                    value={profileForm.phone}
+                    onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })}
+                    className={inputClass}
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label htmlFor="tch-edit-email" className={labelClass}>
+                    Email Address
+                  </label>
+                  <input
+                    id="tch-edit-email"
+                    type="email"
+                    value={profileForm.email}
+                    onChange={(e) => setProfileForm({ ...profileForm, email: e.target.value })}
+                    className={inputClass}
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label htmlFor="tch-edit-addr" className={labelClass}>
+                    Address
+                  </label>
+                  <input
+                    id="tch-edit-addr"
+                    type="text"
+                    maxLength={300}
+                    value={profileForm.address}
+                    onChange={(e) => setProfileForm({ ...profileForm, address: e.target.value })}
+                    className={inputClass}
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileForm({
+                      fullName: profile.full_name || '',
+                      qualification: profile.qualification || '',
+                      phone: profile.phone || '',
+                      email: profile.email || '',
+                      address: profile.address || '',
+                    });
+                    setEditingProfile(false);
+                  }}
+                  className={secondaryBtnClass}
+                >
+                  Cancel
+                </button>
+                <button type="submit" disabled={savingProfile} className={primaryBtnClass}>
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{savingProfile ? 'Saving...' : 'Save Profile'}</span>
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+              <div>
+                <p className="text-slate-500">Full Name</p>
+                <p className="font-semibold text-slate-900 mt-0.5">{profile.full_name}</p>
+              </div>
+              <div>
+                <p className="text-slate-500">Qualification</p>
+                <p className="text-slate-800 mt-0.5">{profile.qualification || '—'}</p>
+              </div>
+              <div>
+                <p className="text-slate-500">Phone Number</p>
+                <p className="font-mono text-slate-800 mt-0.5">{profile.phone || '—'}</p>
+              </div>
+              <div>
+                <p className="text-slate-500">Email Address</p>
+                <p className="text-slate-800 mt-0.5">{profile.email || '—'}</p>
+              </div>
+              <div className="sm:col-span-2">
+                <p className="text-slate-500">Address</p>
+                <p className="text-slate-800 mt-0.5">{profile.address || '—'}</p>
+              </div>
+            </div>
+          )}
+        </div>
       )}
 
       <form
