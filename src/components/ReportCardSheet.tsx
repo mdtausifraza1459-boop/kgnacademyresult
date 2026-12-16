@@ -26,10 +26,50 @@ export const ReportCardSheet: React.FC<ReportCardSheetProps> = ({
 
   const examSubtitle = formatExamTypeLabel(examination.examType, true);
   const isDefaultBerma = !school.name || school.name.trim().toUpperCase() === 'BERMA';
-  const resultHeaderTitle = isDefaultBerma
-    ? 'KGN ACADEMY RESULT'
-    : `${school.name.toUpperCase()} RESULT`;
-  const schoolSignLabel = isDefaultBerma ? 'KGN Academy' : school.name;
+  const resultHeaderTitle = isDefaultBerma ? 'KGN ACADEMY' : school.name.toUpperCase();
+
+  const failedSubjectsCount = subjects.filter((s) => s.status !== 'PASS').length;
+  const matchedScale = gradingScale.find(
+    (g) =>
+      summary.overallPercentage >= g.minPercentage &&
+      summary.overallPercentage <= g.maxPercentage
+  );
+  const performanceLabel =
+    summary.passFailStatus === 'FAIL' && summary.overallPercentage < 33
+      ? 'Poor'
+      : matchedScale?.remark ||
+        (summary.overallPercentage >= 90
+          ? 'Outstanding'
+          : summary.overallPercentage >= 80
+          ? 'Excellent'
+          : summary.overallPercentage >= 70
+          ? 'Very Good'
+          : summary.overallPercentage >= 60
+          ? 'Good'
+          : summary.overallPercentage >= 50
+          ? 'Above Average'
+          : summary.overallPercentage >= 40
+          ? 'Satisfactory'
+          : summary.passFailStatus === 'PASS'
+          ? 'Pass'
+          : 'Poor');
+
+  const academicRemark =
+    summary.passFailStatus === 'FAIL' && summary.overallPercentage < 33
+      ? 'Poor academic performance. Immediate improvement is required.'
+      : summary.passFailStatus === 'FAIL'
+      ? `Failed in ${failedSubjectsCount} ${failedSubjectsCount === 1 ? 'subject' : 'subjects'}. Focused effort is required for improvement.`
+      : summary.overallPercentage >= 85
+      ? 'Outstanding academic performance. Keep up the excellent work.'
+      : summary.overallPercentage >= 70
+      ? 'Very good academic performance. Keep striving for excellence.'
+      : summary.overallPercentage >= 50
+      ? 'Good academic performance. Steady progress is encouraged.'
+      : 'Satisfactory academic performance. Consistent effort will bring better results.';
+
+  const issuedDateStr = examination.publishedAt
+    ? formatDate(examination.publishedAt)
+    : formatDate(new Date().toISOString());
 
   return (
     <article className="report-card-sheet bg-white text-slate-900 w-full max-w-[210mm] mx-auto border border-slate-300 shadow-sm p-2.5 sm:p-10 print:p-0 print:border-0">
@@ -137,219 +177,265 @@ export const ReportCardSheet: React.FC<ReportCardSheetProps> = ({
             </section>
 
             {/* Subject-wise Marks Table */}
-            <section className="mt-4 sm:mt-6 print:mt-2.5">
+            <section className="mt-4 sm:mt-5 print:mt-2.5">
               <p className="sm:hidden print:hidden text-[10px] text-slate-400 mb-1">
                 Swipe table sideways to view all mark columns →
               </p>
               <div className="overflow-x-auto print:overflow-visible">
-                <table className="w-full min-w-[540px] sm:min-w-0 print:min-w-0 border-collapse border border-slate-300 text-[11px] sm:text-xs print:text-[11px]">
-                <thead>
-                  <tr className="bg-[#0F2438] text-white">
-                    <th className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-left font-semibold w-10 print:w-8">
-                      #
-                    </th>
-                    <th className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-left font-semibold">
-                      Subject
-                    </th>
-                    <th className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-right font-semibold w-24 print:w-16">
-                      Max Marks
-                    </th>
-                    <th className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-right font-semibold w-24 print:w-16">
-                      Pass Marks
-                    </th>
-                    <th className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-right font-semibold w-28 print:w-20">
-                      Marks Obtained
-                    </th>
-                    <th className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-right font-semibold w-28 print:w-20">
-                      Percentage (100%)
-                    </th>
-                    <th className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-center font-semibold w-16 print:w-12">
-                      Grade
-                    </th>
-                    <th className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-center font-semibold w-20 print:w-14">
-                      Status
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {subjects.map((sub, idx) => (
-                    <tr key={sub.subjectId} className={idx % 2 === 1 ? 'bg-slate-50/70' : 'bg-white'}>
-                      <td className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 font-mono tabular-nums text-slate-500">
-                        {idx + 1}
+                <table className="w-full min-w-[460px] sm:min-w-0 print:min-w-0 border-collapse border border-slate-300 text-[11px] sm:text-xs print:text-[11px]">
+                  <thead>
+                    <tr className="bg-[#0F2438] text-white">
+                      <th className="border border-slate-300 px-3 py-2 print:px-2 print:py-1.5 text-left font-semibold w-10 print:w-8">
+                        #
+                      </th>
+                      <th className="border border-slate-300 px-3 py-2 print:px-2 print:py-1.5 text-left font-semibold">
+                        Subject
+                      </th>
+                      <th className="border border-slate-300 px-3 py-2 print:px-2 print:py-1.5 text-right font-semibold w-24 print:w-18">
+                        Max Marks
+                      </th>
+                      <th className="border border-slate-300 px-3 py-2 print:px-2 print:py-1.5 text-right font-semibold w-28 print:w-22">
+                        Marks Obtained
+                      </th>
+                      <th className="border border-slate-300 px-3 py-2 print:px-2 print:py-1.5 text-right font-semibold w-32 print:w-24">
+                        Percentage (100%)
+                      </th>
+                      <th className="border border-slate-300 px-3 py-2 print:px-2 print:py-1.5 text-center font-semibold w-20 print:w-14">
+                        Grade
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {subjects.map((sub, idx) => {
+                      const isLowMark = sub.isAbsent || sub.marksObtained < 33;
+                      return (
+                        <tr key={sub.subjectId} className={idx % 2 === 1 ? 'bg-slate-50/70' : 'bg-white'}>
+                          <td className="border border-slate-300 px-3 py-2 print:px-2 print:py-1.5 font-mono tabular-nums text-slate-500">
+                            {idx + 1}
+                          </td>
+                          <td className="border border-slate-300 px-3 py-2 print:px-2 print:py-1.5 font-medium text-slate-900">
+                            {sub.subjectName}
+                            {sub.isOptional && (
+                              <span className="ml-1.5 text-[10px] font-normal text-slate-500">
+                                (Optional)
+                              </span>
+                            )}
+                          </td>
+                          <td className="border border-slate-300 px-3 py-2 print:px-2 print:py-1.5 text-right font-mono tabular-nums text-slate-700">
+                            {formatNum(sub.maxMarks)}
+                          </td>
+                          <td
+                            className={`border border-slate-300 px-3 py-2 print:px-2 print:py-1.5 text-right font-mono tabular-nums ${
+                              isLowMark
+                                ? 'text-red-700 font-bold bg-red-50/60'
+                                : 'text-slate-900 font-semibold'
+                            }`}
+                          >
+                            {sub.isAbsent ? 'AB' : formatNum(sub.marksObtained)}
+                          </td>
+                          <td
+                            className={`border border-slate-300 px-3 py-2 print:px-2 print:py-1.5 text-right font-mono tabular-nums ${
+                              isLowMark ? 'text-red-700 font-semibold' : 'text-slate-800'
+                            }`}
+                          >
+                            {sub.isAbsent ? '0%' : formatPercent(sub.percentage)}
+                          </td>
+                          <td
+                            className={`border border-slate-300 px-3 py-2 print:px-2 print:py-1.5 text-center font-mono font-semibold ${
+                              isLowMark ? 'text-red-700' : 'text-slate-900'
+                            }`}
+                          >
+                            {sub.grade}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-slate-100 font-semibold text-slate-900">
+                      <td colSpan={2} className="border border-slate-300 px-3 py-2 print:px-2 print:py-1.5 text-left">
+                        Total ({subjects.length} {subjects.length === 1 ? 'Subject' : 'Subjects'})
                       </td>
-                      <td className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 font-medium text-slate-900">
-                        {sub.subjectName}
-                        {sub.isOptional && (
-                          <span className="ml-1.5 text-[10px] font-normal text-slate-500">
-                            (Optional)
-                          </span>
-                        )}
+                      <td className="border border-slate-300 px-3 py-2 print:px-2 print:py-1.5 text-right font-mono tabular-nums">
+                        {formatNum(summary.totalMaxMarks)}
                       </td>
-                      <td className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-right font-mono tabular-nums text-slate-700">
-                        {formatNum(sub.maxMarks)}
+                      <td className="border border-slate-300 px-3 py-2 print:px-2 print:py-1.5 text-right font-mono font-bold tabular-nums">
+                        {formatNum(summary.totalObtainedMarks)}
                       </td>
-                      <td className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-right font-mono tabular-nums text-slate-500">
-                        {formatNum(sub.passingMarks)}
+                      <td className="border border-slate-300 px-3 py-2 print:px-2 print:py-1.5 text-right font-mono font-bold tabular-nums">
+                        {formatPercent(summary.overallPercentage)}
                       </td>
-                      <td className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-right font-mono font-semibold tabular-nums text-slate-900">
-                        {sub.isAbsent ? 'AB' : formatNum(sub.marksObtained)}
-                      </td>
-                      <td className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-right font-mono tabular-nums text-slate-800">
-                        {sub.isAbsent ? '0%' : formatPercent(sub.percentage)}
-                      </td>
-                      <td className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-center font-mono font-semibold text-slate-900">
-                        {sub.grade}
-                      </td>
-                      <td
-                        className={`border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-center font-semibold ${
-                          sub.status === 'PASS'
-                            ? 'text-emerald-700'
-                            : sub.status === 'ABSENT'
-                            ? 'text-amber-700'
-                            : 'text-red-700'
-                        }`}
-                      >
-                        {sub.status === 'PASS' ? 'Pass' : sub.status === 'ABSENT' ? 'Absent' : 'Fail'}
+                      <td className="border border-slate-300 px-3 py-2 print:px-2 print:py-1.5 text-center font-mono font-bold">
+                        {summary.finalGrade}
                       </td>
                     </tr>
-                  ))}
-                </tbody>
-                <tfoot>
-                  <tr className="bg-slate-100 font-semibold text-slate-900">
-                    <td colSpan={2} className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-left">
-                      Grand Total ({subjects.length} {subjects.length === 1 ? 'Subject' : 'Subjects'})
-                    </td>
-                    <td className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-right font-mono tabular-nums">
-                      {formatNum(summary.totalMaxMarks)}
-                    </td>
-                    <td className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-right text-slate-400">
-                      —
-                    </td>
-                    <td className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-right font-mono font-bold tabular-nums">
-                      {formatNum(summary.totalObtainedMarks)}
-                    </td>
-                    <td className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-right font-mono font-bold tabular-nums">
-                      {formatPercent(summary.overallPercentage)}
-                    </td>
-                    <td className="border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-center font-mono font-bold">
-                      {summary.finalGrade}
-                    </td>
-                    <td
-                      className={`border border-slate-300 px-3 py-2.5 print:px-2 print:py-1.5 text-center font-bold ${
-                        summary.passFailStatus === 'PASS' ? 'text-emerald-800' : 'text-red-800'
-                      }`}
-                    >
-                      {summary.passFailStatus === 'PASS' ? 'PASS' : 'FAIL'}
-                    </td>
-                  </tr>
-                </tfoot>
+                  </tfoot>
                 </table>
               </div>
-              <p className="text-[10px] print:text-[9px] text-slate-500 mt-1.5 print:mt-1">
-                Subject Percentage Formula: (Marks Obtained / Maximum Marks) × 100. Every subject percentage is calculated out of 100%.
-              </p>
             </section>
 
-            {/* Summary Metrics Strip */}
-            <section className="mt-4 sm:mt-5 print:mt-2.5 grid grid-cols-2 sm:grid-cols-4 print:grid-cols-4 border border-slate-300 divide-y sm:divide-y-0 sm:divide-x print:divide-y-0 print:divide-x divide-slate-300 text-center">
-              <div className="py-3 px-2 print:py-1.5">
-                <p className="text-[11px] print:text-[10px] text-slate-500">Total Marks</p>
-                <p className="font-mono text-base print:text-sm font-bold text-slate-900 mt-0.5 tabular-nums">
-                  {formatNum(summary.totalObtainedMarks)} / {formatNum(summary.totalMaxMarks)}
-                </p>
-              </div>
-              <div className="py-3 px-2 print:py-1.5">
-                <p className="text-[11px] print:text-[10px] text-slate-500">Overall Percentage</p>
-                <p className="font-mono text-base print:text-sm font-bold text-[#0F2438] mt-0.5 tabular-nums">
-                  {formatPercent(summary.overallPercentage)}
-                </p>
-              </div>
-              <div className="py-3 px-2 print:py-1.5">
-                <p className="text-[11px] print:text-[10px] text-slate-500">Final Grade &amp; Rank</p>
-                <p className="font-mono text-base print:text-sm font-bold text-slate-900 mt-0.5 tabular-nums">
-                  {summary.finalGrade}
-                  <span className="text-slate-400 font-normal mx-1.5">·</span>
-                  {summary.meritRank !== null ? `#${summary.meritRank}` : '—'}
-                </p>
-              </div>
-              <div className="py-3 px-2 print:py-1.5">
-                <p className="text-[11px] print:text-[10px] text-slate-500">Final Result</p>
-                <p
-                  className={`font-display text-base print:text-sm font-bold mt-0.5 ${
-                    summary.passFailStatus === 'PASS' ? 'text-emerald-700' : 'text-red-700'
-                  }`}
-                >
-                  {summary.passFailStatus === 'PASS' ? 'PASSED' : 'FAILED'}
-                </p>
-              </div>
-            </section>
-
-            {/* Grading Scale Legend */}
-            {gradingScale.length > 0 && (
-              <section className="mt-5 pt-3 print:mt-2.5 print:pt-2 border-t border-slate-200">
-                <p className="text-[10px] font-semibold text-slate-600 mb-1">Grading Scale Reference</p>
-                <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[10px] print:text-[9px] text-slate-600 font-mono tabular-nums">
-                  {gradingScale.map((g) => (
-                    <span key={g.grade}>
-                      <strong className="text-slate-800">{g.grade}</strong>: {g.minPercentage}–{g.maxPercentage}%
-                      {g.remark ? ` (${g.remark})` : ''}
-                    </span>
-                  ))}
+            {/* ACADEMIC REPORT | REMARKS Structured Summary Block */}
+            <section className="mt-4 sm:mt-5 print:mt-2.5 border border-slate-800">
+              <div className="grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2">
+                {/* Left Column: ACADEMIC REPORT */}
+                <div className="border-b sm:border-b-0 sm:border-r print:border-b-0 print:border-r border-slate-800 flex flex-col">
+                  <div className="bg-slate-100 border-b border-slate-800 px-3 py-1.5 print:py-1 text-center text-[11px] sm:text-xs print:text-[10.5px] font-bold tracking-wide text-slate-900 uppercase">
+                    ACADEMIC REPORT
+                  </div>
+                  <table className="w-full border-collapse text-[11px] sm:text-xs print:text-[10.5px] flex-1">
+                    <tbody>
+                      <tr className="border-b border-slate-300">
+                        <td className="px-3 py-1.5 print:px-2.5 print:py-1 text-slate-800 w-1/2">
+                          Grand Total
+                        </td>
+                        <td className="border-l border-slate-300 px-2.5 py-1.5 print:py-1 text-center font-mono font-bold tabular-nums text-slate-900 w-1/4">
+                          {formatNum(summary.totalObtainedMarks)}
+                        </td>
+                        <td className="border-l border-slate-300 px-2.5 py-1.5 print:py-1 text-center font-mono tabular-nums text-slate-700 w-1/4">
+                          {formatNum(summary.totalMaxMarks)}
+                        </td>
+                      </tr>
+                      <tr className="border-b border-slate-300">
+                        <td className="px-3 py-1.5 print:px-2.5 print:py-1 text-slate-800">
+                          Overall %
+                        </td>
+                        <td className="border-l border-slate-300 px-2.5 py-1.5 print:py-1 text-center font-mono font-bold tabular-nums text-slate-900">
+                          {formatPercent(summary.overallPercentage)}
+                        </td>
+                        <td className="border-l border-slate-300 px-2.5 py-1.5 print:py-1 text-center font-mono tabular-nums text-slate-700">
+                          100%
+                        </td>
+                      </tr>
+                      <tr className="border-b border-slate-300">
+                        <td className="px-3 py-1.5 print:px-2.5 print:py-1 text-slate-800">
+                          Subjects Failed
+                        </td>
+                        <td
+                          className={`border-l border-slate-300 px-2.5 py-1.5 print:py-1 text-center font-mono font-bold tabular-nums ${
+                            failedSubjectsCount > 0 ? 'text-red-700' : 'text-emerald-700'
+                          }`}
+                        >
+                          {failedSubjectsCount}
+                        </td>
+                        <td className="border-l border-slate-300 px-2.5 py-1.5 print:py-1 text-center font-mono tabular-nums text-slate-700">
+                          {subjects.length}
+                        </td>
+                      </tr>
+                      <tr className="border-b border-slate-300">
+                        <td className="px-3 py-1.5 print:px-2.5 print:py-1 text-slate-800">
+                          Overall Grade
+                        </td>
+                        <td className="border-l border-slate-300 px-2.5 py-1.5 print:py-1 text-center font-mono font-bold text-slate-900">
+                          {summary.finalGrade}
+                        </td>
+                        <td className="border-l border-slate-300 px-2.5 py-1.5 print:py-1 text-center text-slate-500">
+                          -
+                        </td>
+                      </tr>
+                      <tr className="border-b border-slate-300">
+                        <td className="px-3 py-1.5 print:px-2.5 print:py-1 text-slate-800">
+                          Performance
+                        </td>
+                        <td className="border-l border-slate-300 px-2.5 py-1.5 print:py-1 text-center font-semibold text-slate-900">
+                          {performanceLabel}
+                        </td>
+                        <td className="border-l border-slate-300 px-2.5 py-1.5 print:py-1 text-center text-slate-500">
+                          -
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="px-3 py-1.5 print:px-2.5 print:py-1 text-slate-800">
+                          Final Result &amp; Rank
+                        </td>
+                        <td
+                          className={`border-l border-slate-300 px-2.5 py-1.5 print:py-1 text-center font-bold ${
+                            summary.passFailStatus === 'PASS' ? 'text-emerald-700' : 'text-red-700'
+                          }`}
+                        >
+                          {summary.passFailStatus === 'PASS' ? 'PASSED' : 'FAILED'}
+                        </td>
+                        <td className="border-l border-slate-300 px-2.5 py-1.5 print:py-1 text-center font-mono font-semibold tabular-nums text-slate-900">
+                          {summary.meritRank !== null ? `#${summary.meritRank}` : '—'}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
                 </div>
-              </section>
-            )}
+
+                {/* Right Column: REMARKS */}
+                <div className="flex flex-col">
+                  <div className="bg-slate-100 border-b border-slate-800 px-3 py-1.5 print:py-1 text-center text-[11px] sm:text-xs print:text-[10.5px] font-bold tracking-wide text-slate-900 uppercase">
+                    REMARKS
+                  </div>
+                  <div className="flex-1 p-3 sm:p-4 print:p-3 flex flex-col justify-between gap-8 sm:gap-6 print:gap-5">
+                    <p className="text-[11px] sm:text-xs print:text-[10.5px] text-slate-800 leading-relaxed">
+                      {academicRemark}
+                    </p>
+                    <div className="grid grid-cols-2 gap-4 sm:gap-6 print:gap-5 pt-4 items-end">
+                      <div className="text-center">
+                        {school.hasPrincipalSignature && (
+                          <div className="h-9 print:h-8 flex items-end justify-center mb-1">
+                            <ProtectedImage
+                              src="/api/media/principal-signature"
+                              alt="Principal's Official Signature"
+                              hasImage={school.hasPrincipalSignature}
+                              version={mediaVersion}
+                              variant="signature"
+                              className="max-h-9 print:max-h-8 max-w-[130px] object-contain"
+                              placeholderClassName="h-8"
+                              placeholderLabel=" "
+                            />
+                          </div>
+                        )}
+                        <div className="border-t border-slate-800 pt-1 text-[11px] sm:text-xs print:text-[10px] text-slate-800">
+                          {school.principalTitle || 'Principal'}
+                        </div>
+                      </div>
+                      <div className="text-center">
+                        <div className="border-t border-slate-800 pt-1 text-[11px] sm:text-xs print:text-[10px] text-slate-800">
+                          Class Teacher
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Reference & System Note Bar */}
+              <div className="border-t border-slate-800 px-3 py-2 print:py-1.5 bg-white">
+                {gradingScale.length > 0 && (
+                  <p className="text-[10px] print:text-[9px] text-slate-800 leading-snug">
+                    <strong className="font-semibold">Reference:</strong>{' '}
+                    Grades:{' '}
+                    {gradingScale
+                      .map((g) => `${g.grade} = ${g.minPercentage}–${g.maxPercentage}%`)
+                      .join(', ')}
+                  </p>
+                )}
+                <p className="text-[9.5px] print:text-[8.5px] text-slate-500 mt-0.5">
+                  This result is system-generated for academic record display.
+                </p>
+              </div>
+            </section>
           </div>
 
-          {/* Footer: Status / Issued, Teacher's Signature & Principal's Signature */}
-          <footer className="mt-8 pt-4 print:mt-3 print:pt-2.5 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-3 print:grid-cols-3 items-end gap-5 print:gap-4">
-            <div className="text-[11px] print:text-[10px] text-slate-500 space-y-0.5">
-              <p>
-                Status:{' '}
-                <span className="font-medium text-slate-800">
-                  {examination.status === 'PUBLISHED' ? 'Official Published Result' : 'Approved Preview'}
-                </span>
+          {/* Certification & Seal Footer */}
+          <footer className="mt-4 sm:mt-5 print:mt-2.5 flex items-end justify-between gap-4 pt-1">
+            <div className="text-[11px] print:text-[10px] text-slate-600">
+              <p className="text-xs print:text-[10.5px] italic font-medium text-slate-800">
+                Certification
               </p>
-              <p>
-                Issued:{' '}
-                <span className="text-slate-700">
-                  {examination.publishedAt
-                    ? formatDate(examination.publishedAt)
-                    : formatDate(new Date().toISOString())}
-                </span>
+              <p className="text-[10px] print:text-[9px] text-slate-500 mt-0.5">
+                {examination.status === 'PUBLISHED' ? 'Official Published Result' : 'Approved Preview'}
+                {' · '}Issued: {issuedDateStr}
               </p>
             </div>
 
-            <div className="text-center">
-              <div className="h-14 print:h-11 flex items-end justify-center pb-1" aria-hidden="true" />
-              <div className="border-t border-slate-800 pt-1.5 px-3">
-                <p className="text-xs print:text-[11px] font-semibold text-slate-900">
-                  Teacher&apos;s Signature
-                </p>
-                <p className="text-[10px] print:text-[9px] text-slate-500">
-                  Class Teacher · {schoolSignLabel}
-                </p>
-              </div>
-            </div>
-
-            <div className="text-center">
-              <div className="h-14 print:h-11 flex items-end justify-center pb-1">
-                <ProtectedImage
-                  src="/api/media/principal-signature"
-                  alt="Principal's Official Signature"
-                  hasImage={school.hasPrincipalSignature}
-                  version={mediaVersion}
-                  variant="signature"
-                  className="max-h-12 print:max-h-10 max-w-[170px] object-contain"
-                  placeholderClassName="h-10 flex items-end justify-center"
-                  placeholderLabel=" "
-                />
-              </div>
-              <div className="border-t border-slate-800 pt-1.5 px-3">
-                <p className="text-xs print:text-[11px] font-semibold text-slate-900">
-                  {school.principalTitle || 'Principal'}&apos;s Signature
-                </p>
-                <p className="text-[10px] print:text-[9px] text-slate-500">{schoolSignLabel}</p>
-              </div>
+            <div className="text-right shrink-0">
+              <p className="text-[11px] print:text-[10px] text-slate-700">(Sign &amp; Seal)</p>
+              <p className="text-xs print:text-[10.5px] font-semibold text-slate-900">
+                {isDefaultBerma ? 'KGN Academy' : school.name}
+              </p>
             </div>
           </footer>
         </div>
