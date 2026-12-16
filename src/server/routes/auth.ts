@@ -11,10 +11,14 @@ import {
   clearLoginFailures,
   createSession,
   getAllowedAdminEmails,
+  getAllowedAdminEmailsAsync,
   getClientIp,
+  getExtraAllowedAdminEmails,
   handleRouteError,
   hashPassword,
   isAllowedAdminEmail,
+  isAllowedAdminEmailAsync,
+  isValidGmail,
   normalizeEmail,
   recordLoginFailure,
   requireAuth,
@@ -22,6 +26,7 @@ import {
   revokeSessionByHash,
   revokeUserSessions,
   safeStringEqual,
+  saveExtraAllowedAdminEmails,
   validatePasswordStrength,
   verifyPassword,
 } from '../security.ts';
@@ -70,11 +75,15 @@ async function getAuthorizedSuperAdmins(): Promise<
 }
 
 async function getAuthorizedSuperAdminCount(): Promise<number> {
-  const rows = await getAuthorizedSuperAdmins();
+  const [rows, allowed] = await Promise.all([
+    getAuthorizedSuperAdmins(),
+    getAllowedAdminEmailsAsync(),
+  ]);
   return rows.filter(
     (row) =>
       Number(row.is_active) === 1 &&
-      isAllowedAdminEmail(row.email) &&
+      Boolean(row.email) &&
+      allowed.includes(normalizeEmail(String(row.email))) &&
       String(row.password_hash || '').startsWith('scrypt:')
   ).length;
 }
@@ -229,7 +238,7 @@ authRouter.post('/auth/bootstrap', async (req, res) => {
     res.status(400).json({ error: 'Please enter a valid authorized Gmail address.' });
     return;
   }
-  if (!isAllowedAdminEmail(cleanEmail)) {
+  if (!(await isAllowedAdminEmailAsync(cleanEmail))) {
     await logActivity({
       actorUsername: cleanEmail,
       actorRole: 'ANONYMOUS',
@@ -260,11 +269,15 @@ authRouter.post('/auth/bootstrap', async (req, res) => {
     await ensureSupabaseSeeded();
     const sb = getSupabase();
 
-    const existingAdmins = await getAuthorizedSuperAdmins();
+    const [existingAdmins, allowedEmails] = await Promise.all([
+      getAuthorizedSuperAdmins(),
+      getAllowedAdminEmailsAsync(),
+    ]);
     const hasAuthorized = existingAdmins.some(
       (row) =>
         Number(row.is_active) === 1 &&
-        isAllowedAdminEmail(row.email) &&
+        Boolean(row.email) &&
+        allowedEmails.includes(normalizeEmail(String(row.email))) &&
         String(row.password_hash || '').startsWith('scrypt:')
     );
 
@@ -283,7 +296,8 @@ authRouter.post('/auth/bootstrap', async (req, res) => {
 
     const nowIso = new Date().toISOString();
     for (const legacy of existingAdmins) {
-      if (Number(legacy.is_active) === 1 && !isAllowedAdminEmail(legacy.email)) {
+      const legacyEmail = legacy.email ? normalizeEmail(legacy.email) : '';
+      if (Number(legacy.is_active) === 1 && !allowedEmails.includes(legacyEmail)) {
         await sb.from('users').update({ is_active: 0, updated_at: nowIso }).eq('id', legacy.id);
         await sb.from('sessions').delete().eq('user_id', legacy.id);
       }
@@ -416,7 +430,7 @@ authRouter.post('/auth/login', async (req, res) => {
 
     // STRICT GMAIL-ONLY ADMIN PORTAL
     if (targetRole === 'SUPER_ADMIN') {
-      if (!isAllowedAdminEmail(normalizedInput)) {
+      if (!(await isAllowedAdminEmailAsync(normalizedInput))) {
         recordLoginFailure(ip, normalizedInput);
         await logActivity({
           actorUsername: normalizedInput,
@@ -538,7 +552,7 @@ authRouter.post('/auth/login', async (req, res) => {
 
       if (
         !adminUser ||
-        !isAllowedAdminEmail(adminUser.email as string | null) ||
+        !(await isAllowedAdminEmailAsync(adminUser.email as string | null)) ||
         !verifyPassword(cleanPass, String(adminUser.password_hash || ''))
       ) {
         recordLoginFailure(ip, normalizedInput);
@@ -846,7 +860,8 @@ authRouter.get(
   requireRole('SUPER_ADMIN'),
   async (req: AuthedRequest, res) => {
     try {
-      const allowedEmails = getAllowedAdminEmails();
+      const baseEmails = getAllowedAdminEmails();
+      const allowedEmails = await getAllowedAdminEmailsAsync();
       const envCfg = getEnvAdminConfig();
       const currentEmail = normalizeEmail(req.auth?.email || req.auth?.username || '');
       const dbRows = await getAuthorizedSuperAdmins();
@@ -854,25 +869,40 @@ authRouter.get(
       const byEmail = new Map<string, (typeof dbRows)[number]>();
       for (const row of dbRows) {
         const key = normalizeEmail(row.email || row.username);
-        if (isAllowedAdminEmail(key)) {
+        if (allowedEmails.includes(key)) {
           byEmail.set(key, row);
         }
       }
 
+      const activeCount = allowedEmails.filter((email) => {
+        const record = byEmail.get(email);
+        const managedByEnv = envCfg.configured && envCfg.email === email;
+        return (
+          managedByEnv ||
+          Boolean(
+            record && String(record.password_hash || '').startsWith('scrypt:') && record.is_active
+          )
+        );
+      }).length;
+
       const accounts = allowedEmails.map((email) => {
         const record = byEmail.get(email);
         const managedByEnv = envCfg.configured && envCfg.email === email;
+        const isDefault = baseEmails.includes(email);
         const hasPassword =
           managedByEnv ||
           Boolean(
             record && String(record.password_hash || '').startsWith('scrypt:') && record.is_active
           );
+        const isCurrentUser = currentEmail === email;
         return {
           email,
           fullName: record?.full_name || 'Authorized Administrator',
           hasPassword,
           managedByEnv,
-          isCurrentUser: currentEmail === email,
+          isDefault,
+          isCurrentUser,
+          canRemove: !isCurrentUser && !managedByEnv && (!hasPassword || activeCount > 1),
           lastLoginAt: record?.last_login_at || null,
         };
       });
@@ -880,6 +910,235 @@ authRouter.get(
       res.json({ accounts });
     } catch (err) {
       handleRouteError(res, err, 'Unable to load authorized Admin Gmail accounts.');
+    }
+  }
+);
+
+// PROTECTED: Add a new Admin Gmail account (so two or more people can be Admin)
+authRouter.post(
+  '/admin/admin-accounts',
+  requireAuth,
+  requireRole('SUPER_ADMIN'),
+  async (req: AuthedRequest, res) => {
+    const auth = req.auth!;
+    const { email, fullName, password } = req.body ?? {};
+    const cleanEmail = typeof email === 'string' ? normalizeEmail(email) : '';
+    const cleanName = typeof fullName === 'string' ? fullName.trim() : '';
+    const cleanPass = typeof password === 'string' ? password : '';
+
+    if (!cleanEmail || !isValidGmail(cleanEmail)) {
+      res.status(400).json({ error: 'Please enter a valid @gmail.com address.' });
+      return;
+    }
+    if (cleanName.length < 2 || cleanName.length > 100) {
+      res.status(400).json({ error: 'Administrator full name must be between 2 and 100 characters.' });
+      return;
+    }
+    const passErr = validatePasswordStrength(cleanPass);
+    if (passErr) {
+      res.status(400).json({ error: passErr });
+      return;
+    }
+
+    try {
+      const sb = getSupabase();
+      const { data: roleRow } = await sb
+        .from('roles')
+        .select('id')
+        .eq('code', 'SUPER_ADMIN')
+        .single();
+
+      const { data: existing } = await sb
+        .from('users')
+        .select('id, role_id, is_active, password_hash')
+        .or(`email.ilike.${cleanEmail},username.ilike.${cleanEmail}`)
+        .limit(1)
+        .maybeSingle();
+
+      const nowIso = new Date().toISOString();
+      const passwordHash = hashPassword(cleanPass);
+      let targetUserId: number;
+
+      if (existing) {
+        const { data: existingRole } = await sb
+          .from('roles')
+          .select('code')
+          .eq('id', Number(existing.role_id))
+          .maybeSingle();
+        if (existingRole?.code !== 'SUPER_ADMIN') {
+          res.status(409).json({
+            error: 'This email or username is already assigned to a Teacher or Student account.',
+          });
+          return;
+        }
+        const alreadyAllowed = await isAllowedAdminEmailAsync(cleanEmail);
+        if (
+          alreadyAllowed &&
+          Number(existing.is_active) === 1 &&
+          String(existing.password_hash || '').startsWith('scrypt:')
+        ) {
+          res.status(409).json({
+            error: 'This Admin Gmail account is already active. Use Reset Password to change its password.',
+          });
+          return;
+        }
+        targetUserId = Number(existing.id);
+        const { error: updErr } = await sb
+          .from('users')
+          .update({
+            username: cleanEmail,
+            email: cleanEmail,
+            full_name: cleanName,
+            password_hash: passwordHash,
+            is_active: 1,
+            must_change_password: 0,
+            updated_at: nowIso,
+          })
+          .eq('id', targetUserId);
+        if (updErr) throw new SupabaseQueryError(updErr.message, updErr.code);
+        await revokeUserSessions(targetUserId);
+      } else {
+        const { data: inserted, error: insErr } = await sb
+          .from('users')
+          .insert({
+            username: cleanEmail,
+            email: cleanEmail,
+            full_name: cleanName,
+            password_hash: passwordHash,
+            role_id: Number(roleRow!.id),
+            is_active: 1,
+            must_change_password: 0,
+          })
+          .select('id')
+          .single();
+        if (insErr || !inserted) {
+          throw new SupabaseQueryError(insErr?.message || 'Insert failed', insErr?.code);
+        }
+        targetUserId = Number(inserted.id);
+      }
+
+      if (!isAllowedAdminEmail(cleanEmail)) {
+        const extra = await getExtraAllowedAdminEmails();
+        if (!extra.includes(cleanEmail)) {
+          await saveExtraAllowedAdminEmails([...extra, cleanEmail]);
+        }
+      }
+
+      await logActivity({
+        actorUserId: auth.userId,
+        actorUsername: auth.email || auth.username,
+        actorRole: 'SUPER_ADMIN',
+        action: 'CREATE_ADMIN_ACCOUNT',
+        entityType: 'user',
+        entityId: targetUserId,
+        summary: `Added Admin Gmail account ${cleanName} (${cleanEmail}).`,
+        ipAddress: getClientIp(req),
+      });
+
+      res.status(201).json({
+        ok: true,
+        message: `Admin account created for ${cleanEmail}. They can now sign in on the Admin portal.`,
+        account: {
+          email: cleanEmail,
+          fullName: cleanName,
+          hasPassword: true,
+          managedByEnv: false,
+          isDefault: isAllowedAdminEmail(cleanEmail),
+          isCurrentUser: false,
+          canRemove: true,
+          lastLoginAt: null,
+        },
+      });
+    } catch (err) {
+      handleRouteError(res, err, 'Unable to add Admin Gmail account.');
+    }
+  }
+);
+
+// PROTECTED: Deactivate / remove another Admin Gmail account
+authRouter.delete(
+  '/admin/admin-accounts/:email',
+  requireAuth,
+  requireRole('SUPER_ADMIN'),
+  async (req: AuthedRequest, res) => {
+    const auth = req.auth!;
+    const rawParam = Array.isArray(req.params.email) ? req.params.email[0] : req.params.email;
+    const cleanEmail = normalizeEmail(decodeURIComponent(String(rawParam || '')));
+    const currentEmail = normalizeEmail(auth.email || auth.username || '');
+
+    if (!cleanEmail || !isValidGmail(cleanEmail)) {
+      res.status(400).json({ error: 'Invalid Admin Gmail address.' });
+      return;
+    }
+    if (cleanEmail === currentEmail) {
+      res.status(400).json({ error: 'You cannot remove your own currently signed-in Admin account.' });
+      return;
+    }
+
+    const envCfg = getEnvAdminConfig();
+    if (envCfg.configured && envCfg.email === cleanEmail) {
+      res.status(400).json({ error: 'Primary Admin managed by server secrets cannot be removed.' });
+      return;
+    }
+
+    try {
+      const sb = getSupabase();
+      const [dbRows, allowedEmails] = await Promise.all([
+        getAuthorizedSuperAdmins(),
+        getAllowedAdminEmailsAsync(),
+      ]);
+
+      const activeRemaining = dbRows.filter((row) => {
+        const em = normalizeEmail(row.email || row.username);
+        return (
+          em !== cleanEmail &&
+          Number(row.is_active) === 1 &&
+          allowedEmails.includes(em) &&
+          String(row.password_hash || '').startsWith('scrypt:')
+        );
+      }).length;
+
+      const targetRow = dbRows.find((r) => normalizeEmail(r.email || r.username) === cleanEmail);
+      const targetIsActive =
+        Boolean(targetRow) &&
+        Number(targetRow?.is_active) === 1 &&
+        String(targetRow?.password_hash || '').startsWith('scrypt:');
+
+      if (targetIsActive && activeRemaining < 1 && !envCfg.configured) {
+        res.status(400).json({ error: 'At least one active Admin account must remain.' });
+        return;
+      }
+
+      if (targetRow) {
+        await sb
+          .from('users')
+          .update({ is_active: 0, updated_at: new Date().toISOString() })
+          .eq('id', Number(targetRow.id));
+        await revokeUserSessions(Number(targetRow.id));
+      }
+
+      if (!isAllowedAdminEmail(cleanEmail)) {
+        const extra = await getExtraAllowedAdminEmails();
+        await saveExtraAllowedAdminEmails(extra.filter((e) => e !== cleanEmail));
+      }
+
+      await logActivity({
+        actorUserId: auth.userId,
+        actorUsername: auth.email || auth.username,
+        actorRole: 'SUPER_ADMIN',
+        action: 'REMOVE_ADMIN_ACCOUNT',
+        entityType: 'user',
+        entityId: targetRow ? Number(targetRow.id) : null,
+        summary: `Removed Admin access for ${cleanEmail}.`,
+        ipAddress: getClientIp(req),
+      });
+
+      res.json({
+        ok: true,
+        message: `Admin access removed for ${cleanEmail}.`,
+      });
+    } catch (err) {
+      handleRouteError(res, err, 'Unable to remove Admin account.');
     }
   }
 );
@@ -896,7 +1155,7 @@ authRouter.post(
     const cleanName = typeof fullName === 'string' ? fullName.trim() : '';
     const cleanPass = typeof newPassword === 'string' ? newPassword : '';
 
-    if (!isAllowedAdminEmail(cleanEmail)) {
+    if (!(await isAllowedAdminEmailAsync(cleanEmail))) {
       res.status(403).json({
         error: 'Only authorized KGN Academy Admin Gmail accounts can be configured here.',
       });

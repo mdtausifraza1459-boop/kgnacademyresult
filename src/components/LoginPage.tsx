@@ -43,7 +43,7 @@ const ROLE_TABS: Array<{
     label: 'Admin',
     portalTitle: 'Admin Gmail Portal',
     badge: 'Authorized Gmail Only',
-    hint: 'Strictly limited to the two authorized KGN Academy Admin Gmail accounts.',
+    hint: 'Strictly limited to authorized KGN Academy Admin Gmail accounts.',
     fieldLabel: 'Authorized Admin Gmail',
     placeholder: 'yourname@gmail.com',
     inputType: 'email',

@@ -7,11 +7,11 @@ import {
   Copy,
   Eye,
   EyeOff,
-  FileSpreadsheet,
   KeyRound,
   LogOut,
   MapPin,
   Search,
+  ShieldCheck,
   UserPlus,
   Users,
 } from 'lucide-react';
@@ -262,12 +262,12 @@ export const AdminDashboard: React.FC<{ onNavigate: (tab: string) => void }> = (
         </button>
         <button
           type="button"
-          onClick={() => onNavigate('admission-form')}
+          onClick={() => onNavigate('settings')}
           className="flex flex-col items-start gap-2 p-3.5 bg-white border border-slate-200 hover:border-[#15803D] rounded-lg text-left transition-colors cursor-pointer group"
         >
-          <FileSpreadsheet className="w-4 h-4 text-[#0B2239]" aria-hidden="true" />
+          <ShieldCheck className="w-4 h-4 text-[#0B2239]" aria-hidden="true" />
           <span className="text-xs font-semibold text-[#0B2239] group-hover:text-[#15803D] leading-snug">
-            Student Admission Form
+            Add / Manage Admins
           </span>
         </button>
         <button

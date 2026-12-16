@@ -114,7 +114,7 @@ export const ReportCardsModule: React.FC = () => {
     <div>
       <PageHeader
         title="Official Report Cards"
-        description="Preview, print on A4 paper, or save official PDF report cards with Principal’s signature."
+        description="Preview, print on 1 single A4 page, or save official PDF report cards with Teacher’s & Principal’s signatures."
         actions={
           <button
             type="button"

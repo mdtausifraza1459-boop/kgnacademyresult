@@ -35,28 +35,93 @@ const DEFAULT_ALLOWED_ADMIN_EMAILS = [
   'sabirali8292929156@gmail.com',
 ] as const;
 
+export const EXTRA_ADMIN_EMAILS_SETTING_KEY = 'extra_admin_emails';
+const GMAIL_REGEX = /^[^\s@]+@gmail\.com$/i;
+
 export function normalizeEmail(value: string): string {
   return value.trim().toLowerCase();
 }
 
+export function isValidGmail(email: string): boolean {
+  return GMAIL_REGEX.test(email.trim());
+}
+
 export function getAllowedAdminEmails(): string[] {
   const raw = (process.env.ADMIN_ALLOWED_EMAILS || '').trim();
-  if (raw) {
-    const parsed = raw
-      .split(',')
-      .map((entry) => normalizeEmail(entry))
-      .filter((entry) => /^[^\s@]+@gmail\.com$/i.test(entry));
-    if (parsed.length > 0) {
-      return Array.from(new Set(parsed));
-    }
+  const envEmail = normalizeEmail(process.env.ADMIN_EMAIL || '');
+  const envEmails = raw
+    ? raw
+        .split(',')
+        .map((entry) => normalizeEmail(entry))
+        .filter((entry) => GMAIL_REGEX.test(entry))
+    : [];
+  const merged = [...DEFAULT_ALLOWED_ADMIN_EMAILS, ...envEmails];
+  if (isValidGmail(envEmail)) {
+    merged.push(envEmail);
   }
-  return [...DEFAULT_ALLOWED_ADMIN_EMAILS];
+  return Array.from(new Set(merged));
 }
 
 export function isAllowedAdminEmail(email: string | null | undefined): boolean {
   if (!email || typeof email !== 'string') return false;
   const normalized = normalizeEmail(email);
   return getAllowedAdminEmails().includes(normalized);
+}
+
+export async function getExtraAllowedAdminEmails(): Promise<string[]> {
+  if (!isSupabaseConfigured()) return [];
+  try {
+    const sb = getSupabase();
+    const { data } = await sb
+      .from('school_settings')
+      .select('value')
+      .eq('key', EXTRA_ADMIN_EMAILS_SETTING_KEY)
+      .maybeSingle();
+    if (!data?.value) return [];
+    const parsed = JSON.parse(String(data.value));
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(
+        parsed
+          .map((item) => (typeof item === 'string' ? normalizeEmail(item) : ''))
+          .filter((email) => isValidGmail(email))
+      )
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function saveExtraAllowedAdminEmails(emails: string[]): Promise<void> {
+  const sb = getSupabase();
+  const cleaned = Array.from(
+    new Set(emails.map((e) => normalizeEmail(e)).filter((e) => isValidGmail(e)))
+  );
+  const { error } = await sb.from('school_settings').upsert(
+    {
+      key: EXTRA_ADMIN_EMAILS_SETTING_KEY,
+      value: JSON.stringify(cleaned),
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'key' }
+  );
+  if (error) {
+    throw new SupabaseQueryError(error.message, error.code);
+  }
+}
+
+export async function getAllowedAdminEmailsAsync(): Promise<string[]> {
+  const base = getAllowedAdminEmails();
+  const extra = await getExtraAllowedAdminEmails();
+  return Array.from(new Set([...base, ...extra]));
+}
+
+export async function isAllowedAdminEmailAsync(email: string | null | undefined): Promise<boolean> {
+  if (!email || typeof email !== 'string') return false;
+  if (isAllowedAdminEmail(email)) return true;
+  const normalized = normalizeEmail(email);
+  const extra = await getExtraAllowedAdminEmails();
+  return extra.includes(normalized);
 }
 
 export function hashPassword(password: string): string {
@@ -357,7 +422,7 @@ export async function requireAuth(req: AuthedRequest, res: Response, next: NextF
       return;
     }
 
-    if (roleCode === 'SUPER_ADMIN' && !isAllowedAdminEmail(userRow.email as string | null)) {
+    if (roleCode === 'SUPER_ADMIN' && !(await isAllowedAdminEmailAsync(userRow.email as string | null))) {
       await sb.from('sessions').delete().eq('user_id', userId);
       res.status(403).json({
         error: 'Admin access is restricted strictly to authorized Gmail accounts.',

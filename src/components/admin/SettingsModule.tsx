@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   Trash2,
   Upload,
+  UserPlus,
 } from 'lucide-react';
 import { apiRequest, downloadProtectedFile, readImageFileAsDataUrl } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
@@ -30,7 +31,9 @@ interface AuthorizedAdminAccount {
   fullName: string;
   hasPassword: boolean;
   managedByEnv: boolean;
+  isDefault?: boolean;
   isCurrentUser: boolean;
+  canRemove?: boolean;
   lastLoginAt: string | null;
 }
 
@@ -73,6 +76,16 @@ export const SettingsModule: React.FC = () => {
   });
   const [showAdminPw, setShowAdminPw] = useState(false);
   const [savingAdminPw, setSavingAdminPw] = useState(false);
+  const [showAddAdminForm, setShowAddAdminForm] = useState(false);
+  const [addAdminForm, setAddAdminForm] = useState({
+    fullName: '',
+    email: '',
+    password: '',
+    confirmPassword: '',
+  });
+  const [showAddAdminPw, setShowAddAdminPw] = useState(false);
+  const [addingAdmin, setAddingAdmin] = useState(false);
+  const [removingAdminEmail, setRemovingAdminEmail] = useState<string | null>(null);
 
   // Password change
   const [pwForm, setPwForm] = useState({
@@ -289,6 +302,58 @@ export const SettingsModule: React.FC = () => {
     }
   };
 
+  const handleAddAdminAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = addAdminForm.email.trim().toLowerCase();
+    if (!/^[^\s@]+@gmail\.com$/i.test(cleanEmail)) {
+      notify('error', 'Please enter a valid @gmail.com address.');
+      return;
+    }
+    if (addAdminForm.password !== addAdminForm.confirmPassword) {
+      notify('error', 'Passwords do not match.');
+      return;
+    }
+    setAddingAdmin(true);
+    try {
+      const res = await apiRequest<{ message: string }>('/api/admin/admin-accounts', {
+        method: 'POST',
+        body: {
+          fullName: addAdminForm.fullName.trim(),
+          email: cleanEmail,
+          password: addAdminForm.password,
+        },
+      });
+      notify('success', res.message || `Admin account added for ${cleanEmail}.`);
+      setAddAdminForm({ fullName: '', email: '', password: '', confirmPassword: '' });
+      setShowAddAdminPw(false);
+      setShowAddAdminForm(false);
+      await load();
+    } catch (err: unknown) {
+      notify('error', err instanceof Error ? err.message : 'Unable to add Admin account.');
+    } finally {
+      setAddingAdmin(false);
+    }
+  };
+
+  const handleRemoveAdminAccount = async (email: string) => {
+    setRemovingAdminEmail(email);
+    try {
+      const res = await apiRequest<{ message: string }>(
+        `/api/admin/admin-accounts/${encodeURIComponent(email)}`,
+        { method: 'DELETE' }
+      );
+      notify('success', res.message || `Admin access removed for ${email}.`);
+      if (editingAdminEmail === email) {
+        setEditingAdminEmail(null);
+      }
+      await load();
+    } catch (err: unknown) {
+      notify('error', err instanceof Error ? err.message : 'Unable to remove Admin account.');
+    } finally {
+      setRemovingAdminEmail(null);
+    }
+  };
+
   if (loading) {
     return (
       <div>
@@ -322,27 +387,127 @@ export const SettingsModule: React.FC = () => {
         }
       />
 
-      {/* Authorized Admin Gmail Accounts (Strict Allowlist) */}
+      {/* Authorized Admin Gmail Accounts (Multi-Admin Support) */}
       <section className="bg-white border border-slate-200 rounded-lg p-6">
-        <div className="flex items-start gap-3">
-          <div className="w-9 h-9 rounded-md bg-[#0B2239] text-emerald-400 flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-4 h-4" />
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-md bg-[#0B2239] text-emerald-400 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-[#0B2239]">
+                Authorized Admin Gmail Accounts ({adminAccounts.length})
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Add or manage Admin Gmail accounts so two or more people can sign in as Admin. Only
+                authorized Gmail addresses listed below can access the Admin portal.
+              </p>
+            </div>
           </div>
-          <div>
-            <h2 className="text-sm font-semibold text-[#0B2239]">
-              Authorized Admin Gmail Accounts
-            </h2>
-            <p className="text-xs text-slate-600 mt-0.5">
-              Only the Gmail addresses listed below can open the Admin portal. All other emails and
-              plain usernames are blocked on the server. Teachers and Students sign in on their own
-              separate login tabs.
-            </p>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setShowAddAdminForm((v) => !v);
+              setShowAddAdminPw(false);
+            }}
+            className={`${showAddAdminForm ? secondaryBtnClass : greenBtnClass} shrink-0 cursor-pointer`}
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            <span>{showAddAdminForm ? 'Cancel' : 'Add New Admin'}</span>
+          </button>
         </div>
+
+        {showAddAdminForm && (
+          <form
+            onSubmit={handleAddAdminAccount}
+            className="mt-5 p-4 bg-slate-50 border border-slate-200 rounded-md space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-[#0B2239]">
+                Create Additional Admin Gmail Account
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowAddAdminPw((v) => !v)}
+                className="text-[11px] font-medium text-[#15803D] hover:underline cursor-pointer"
+              >
+                {showAddAdminPw ? 'Hide Passwords' : 'Show Passwords'}
+              </button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className={labelClass}>Admin Full Name</label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={100}
+                  value={addAdminForm.fullName}
+                  onChange={(e) => setAddAdminForm({ ...addAdminForm, fullName: e.target.value })}
+                  placeholder="e.g., Sabir Ali"
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Admin Gmail (@gmail.com)</label>
+                <input
+                  type="email"
+                  required
+                  value={addAdminForm.email}
+                  onChange={(e) => setAddAdminForm({ ...addAdminForm, email: e.target.value })}
+                  placeholder="newadmin@gmail.com"
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Password (min 8 chars)</label>
+                <input
+                  type={showAddAdminPw ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  value={addAdminForm.password}
+                  onChange={(e) => setAddAdminForm({ ...addAdminForm, password: e.target.value })}
+                  placeholder="Minimum 8 characters"
+                  autoComplete="new-password"
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Confirm Password</label>
+                <input
+                  type={showAddAdminPw ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  value={addAdminForm.confirmPassword}
+                  onChange={(e) =>
+                    setAddAdminForm({ ...addAdminForm, confirmPassword: e.target.value })
+                  }
+                  placeholder="Re-enter password"
+                  autoComplete="new-password"
+                  className={inputClass}
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowAddAdminForm(false)}
+                className={secondaryBtnClass}
+              >
+                Cancel
+              </button>
+              <button type="submit" disabled={addingAdmin} className={greenBtnClass}>
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>{addingAdmin ? 'Creating Admin...' : 'Add Admin Account'}</span>
+              </button>
+            </div>
+          </form>
+        )}
 
         <div className="mt-5 divide-y divide-slate-200 border border-slate-200 rounded-md">
           {adminAccounts.map((acct) => {
             const isEditing = editingAdminEmail === acct.email;
+            const isRemoving = removingAdminEmail === acct.email;
             return (
               <div key={acct.email} className="p-4 bg-white">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -380,36 +545,49 @@ export const SettingsModule: React.FC = () => {
                       )}
                     </div>
                   </div>
-                  {!acct.managedByEnv && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (isEditing) {
-                          setEditingAdminEmail(null);
-                          setAdminPwForm({ fullName: '', newPassword: '', confirmPassword: '' });
-                        } else {
-                          setEditingAdminEmail(acct.email);
-                          setAdminPwForm({
-                            fullName:
-                              acct.fullName === 'Authorized Administrator' ? '' : acct.fullName,
-                            newPassword: '',
-                            confirmPassword: '',
-                          });
-                          setShowAdminPw(false);
-                        }
-                      }}
-                      className={acct.hasPassword ? secondaryBtnClass : greenBtnClass}
-                    >
-                      <KeyRound className="w-3.5 h-3.5" />
-                      <span>
-                        {isEditing
-                          ? 'Cancel'
-                          : acct.hasPassword
-                            ? 'Reset Password'
-                            : 'Set Password'}
-                      </span>
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {!acct.managedByEnv && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isEditing) {
+                            setEditingAdminEmail(null);
+                            setAdminPwForm({ fullName: '', newPassword: '', confirmPassword: '' });
+                          } else {
+                            setEditingAdminEmail(acct.email);
+                            setAdminPwForm({
+                              fullName:
+                                acct.fullName === 'Authorized Administrator' ? '' : acct.fullName,
+                              newPassword: '',
+                              confirmPassword: '',
+                            });
+                            setShowAdminPw(false);
+                          }
+                        }}
+                        className={acct.hasPassword ? secondaryBtnClass : greenBtnClass}
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>
+                          {isEditing
+                            ? 'Cancel'
+                            : acct.hasPassword
+                              ? 'Reset Password'
+                              : 'Set Password'}
+                        </span>
+                      </button>
+                    )}
+                    {acct.canRemove && (
+                      <button
+                        type="button"
+                        disabled={isRemoving}
+                        onClick={() => handleRemoveAdminAccount(acct.email)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-md hover:bg-red-50 cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{isRemoving ? 'Removing...' : 'Remove'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {isEditing && (
@@ -495,11 +673,11 @@ export const SettingsModule: React.FC = () => {
         </div>
       </section>
 
-      {/* Principal's Signature (ONLY signature shown on report cards) */}
+      {/* Principal's Signature (displayed alongside Teacher's Signature on report cards) */}
       <section className="bg-white border border-slate-200 rounded-lg p-6">
         <h2 className="text-sm font-semibold text-slate-900">Principal&apos;s Official Signature</h2>
         <p className="text-xs text-slate-500 mt-1">
-          Displayed exclusively on official BERMA A4 report cards and PDF exports. No other staff signatures appear.
+          Displayed alongside the Class Teacher&apos;s signature block on official KGN Academy A4 report cards and PDF exports.
         </p>
 
         <div className="mt-5 flex flex-col sm:flex-row sm:items-end gap-6">
