@@ -457,7 +457,36 @@ export const TeacherAttendanceModule: React.FC = () => {
     );
   }, [dailyRows, search]);
 
+  const allMarkedPresent = useMemo(
+    () =>
+      dailyRows.length > 0 &&
+      dailyRows.every((r) => (edits[r.teacher_id]?.status ?? null) === 'PRESENT'),
+    [dailyRows, edits]
+  );
+
+  const handleClearAllPresent = () => {
+    setEdits((prev) => {
+      const next = { ...prev };
+      for (const r of dailyRows) {
+        if ((next[r.teacher_id]?.status ?? null) === 'PRESENT') {
+          next[r.teacher_id] = {
+            status: null,
+            checkInTime: '',
+            checkOutTime: '',
+            remarks: next[r.teacher_id]?.remarks || '',
+          };
+        }
+      }
+      return next;
+    });
+    notify('info', 'Present cleared from all teachers/staff.');
+  };
+
   const handleMarkAllPresent = () => {
+    if (allMarkedPresent) {
+      handleClearAllPresent();
+      return;
+    }
     setEdits((prev) => {
       const next = { ...prev };
       for (const r of dailyRows) {
@@ -471,7 +500,7 @@ export const TeacherAttendanceModule: React.FC = () => {
       }
       return next;
     });
-    notify('info', 'All teachers marked Present with default shift timings. Click "Save Attendance" to store.');
+    notify('info', 'All teachers marked Present. Click again or double-click to clear Present.');
   };
 
   const handleSaveDaily = async () => {
@@ -1102,10 +1131,19 @@ export const TeacherAttendanceModule: React.FC = () => {
                 type="button"
                 disabled={dailyRows.length === 0}
                 onClick={handleMarkAllPresent}
-                className={secondaryBtnClass}
+                onDoubleClick={(e) => {
+                  e.preventDefault();
+                  handleClearAllPresent();
+                }}
+                title="Click to mark all Present · Click again or double-click to clear Present"
+                className={
+                  allMarkedPresent
+                    ? 'inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[40px] sm:min-h-0 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-400 rounded-md hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer'
+                    : secondaryBtnClass
+                }
               >
                 <CheckCheck className="w-3.5 h-3.5 text-[#15803D]" />
-                <span>Mark All Present</span>
+                <span>{allMarkedPresent ? 'Clear All Present' : 'Mark All Present'}</span>
               </button>
               <button
                 type="button"

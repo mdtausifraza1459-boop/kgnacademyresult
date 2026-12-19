@@ -45,6 +45,8 @@ interface ClassItem {
   id: number;
   name: string;
   numeric_order: number;
+  active_student_count?: number;
+  total_student_count?: number;
   sections: Array<{ id: number; name: string }>;
 }
 
@@ -66,6 +68,8 @@ interface DailyRow {
   full_name: string;
   guardian_name: string;
   guardian_phone: string;
+  class_id?: number;
+  class_name?: string;
   section_id: number | null;
   section_name: string | null;
   status: StudentAttStatus | null;
@@ -109,6 +113,7 @@ interface StudentReportRow {
   admission_number: string;
   roll_number: number;
   full_name: string;
+  class_name?: string;
   section_name: string | null;
   total_days: number;
   present: number;
@@ -218,7 +223,7 @@ export const StudentAttendanceModule: React.FC = () => {
           (a, b) => (a.numeric_order ?? 999) - (b.numeric_order ?? 999) || a.name.localeCompare(b.name)
         );
         setClasses(sortedClasses);
-        if (sortedClasses[0]) setClassId(String(sortedClasses[0].id));
+        setClassId('ALL');
 
         setStudentsList(stRes.students || []);
         if (stRes.students?.[0]) setSelectedStudentId(String(stRes.students[0].id));
@@ -228,7 +233,19 @@ export const StudentAttendanceModule: React.FC = () => {
       });
   }, [notify]);
 
-  const activeClass = useMemo(() => classes.find((c) => String(c.id) === classId) || null, [classes, classId]);
+  const activeClass = useMemo(
+    () => (classId === 'ALL' ? null : classes.find((c) => String(c.id) === classId) || null),
+    [classes, classId]
+  );
+
+  const totalStudentsCount = useMemo(
+    () =>
+      classes.reduce(
+        (sum, c) => sum + Number(c.active_student_count ?? c.total_student_count ?? 0),
+        0
+      ) || studentsList.length,
+    [classes, studentsList.length]
+  );
 
   // Reset section if class changes
   useEffect(() => {
@@ -386,7 +403,34 @@ export const StudentAttendanceModule: React.FC = () => {
     );
   }, [studentsList, studentSearch]);
 
+  const allMarkedPresent = useMemo(
+    () =>
+      dailyRows.length > 0 &&
+      dailyRows.every((r) => (edits[r.student_id]?.status ?? null) === 'PRESENT'),
+    [dailyRows, edits]
+  );
+
+  const handleClearAllPresent = () => {
+    setEdits((prev) => {
+      const next = { ...prev };
+      for (const r of dailyRows) {
+        if ((next[r.student_id]?.status ?? null) === 'PRESENT') {
+          next[r.student_id] = {
+            status: null,
+            remarks: next[r.student_id]?.remarks || '',
+          };
+        }
+      }
+      return next;
+    });
+    notify('info', 'Present cleared from all students.');
+  };
+
   const handleMarkAllPresent = () => {
+    if (allMarkedPresent) {
+      handleClearAllPresent();
+      return;
+    }
     setEdits((prev) => {
       const next = { ...prev };
       for (const r of dailyRows) {
@@ -397,7 +441,7 @@ export const StudentAttendanceModule: React.FC = () => {
       }
       return next;
     });
-    notify('info', 'All students marked Present. Click "Save Attendance" to store.');
+    notify('info', 'All students marked Present. Click again or double-click to clear Present.');
   };
 
   const handleSaveDaily = async () => {
@@ -425,7 +469,7 @@ export const StudentAttendanceModule: React.FC = () => {
         body: {
           date,
           academicSessionId: Number(sessionId),
-          classId: Number(classId),
+          classId: classId === 'ALL' ? 'ALL' : Number(classId),
           records,
         },
       });
@@ -468,20 +512,23 @@ export const StudentAttendanceModule: React.FC = () => {
         orientation: 'portrait',
         brand,
         columns: [
-          { header: 'Roll', width: 14, align: 'right', mono: true },
-          { header: 'Adm No', width: 22, mono: true },
-          { header: 'Student Name', width: 58, bold: true },
-          { header: 'Sec', width: 16, align: 'center' },
-          { header: 'Status', width: 26, align: 'center', bold: true },
-          { header: 'Remarks', width: 50 },
+          { header: 'Roll', width: 13, align: 'right', mono: true },
+          { header: 'Adm No', width: 20, mono: true },
+          { header: 'Student Name', width: 50, bold: true },
+          { header: 'Class / Sec', width: 26, align: 'center' },
+          { header: 'Status', width: 24, align: 'center', bold: true },
+          { header: 'Remarks', width: 53 },
         ],
         rows: dailyRows.map((r) => {
           const st = edits[r.student_id]?.status ?? r.status;
+          const clsLabel = [r.class_name || '', r.section_name ? `Sec ${r.section_name}` : '']
+            .filter(Boolean)
+            .join(' · ');
           return [
             String(r.roll_number),
             r.admission_number,
             r.full_name,
-            r.section_name || '-',
+            clsLabel || '-',
             { text: formatAttendanceStatus(st), color: statusPdfColor(st), bold: true },
             edits[r.student_id]?.remarks || r.remarks || '',
           ];
@@ -508,13 +555,14 @@ export const StudentAttendanceModule: React.FC = () => {
       sheetName: 'Daily Attendance',
       title: `Student Daily Attendance — ${dailyMeta.className}`,
       subtitle: `Date: ${date} | Academic Session: ${dailyMeta.sessionName}`,
-      headers: ['Roll No', 'Admission No', 'Student Name', 'Section', 'Status', 'Remarks'],
+      headers: ['Roll No', 'Admission No', 'Student Name', 'Class', 'Section', 'Status', 'Remarks'],
       rows: dailyRows.map((r) => {
         const st = edits[r.student_id]?.status ?? r.status;
         return [
           r.roll_number,
           r.admission_number,
           r.full_name,
+          r.class_name || '',
           r.section_name || '',
           formatAttendanceStatus(st),
           edits[r.student_id]?.remarks || r.remarks || '',
@@ -603,22 +651,22 @@ export const StudentAttendanceModule: React.FC = () => {
         orientation: 'landscape',
         brand,
         columns: [
-          { header: 'Roll', width: 16, align: 'right', mono: true },
-          { header: 'Adm No', width: 26, mono: true },
-          { header: 'Student Name', width: 72, bold: true },
-          { header: 'Sec', width: 18, align: 'center' },
-          { header: 'Working Days', width: 26, align: 'right' },
-          { header: 'Present', width: 22, align: 'right' },
-          { header: 'Absent', width: 22, align: 'right' },
-          { header: 'Late', width: 20, align: 'right' },
-          { header: 'Leave', width: 20, align: 'right' },
-          { header: 'Attendance %', width: 31, align: 'right', bold: true },
+          { header: 'Roll', width: 14, align: 'right', mono: true },
+          { header: 'Adm No', width: 22, mono: true },
+          { header: 'Student Name', width: 62, bold: true },
+          { header: 'Class / Sec', width: 28, align: 'center' },
+          { header: 'Working Days', width: 25, align: 'right' },
+          { header: 'Present', width: 21, align: 'right' },
+          { header: 'Absent', width: 21, align: 'right' },
+          { header: 'Late', width: 19, align: 'right' },
+          { header: 'Leave', width: 19, align: 'right' },
+          { header: 'Attendance %', width: 32, align: 'right', bold: true },
         ],
         rows: reportRows.map((r) => [
           String(r.roll_number),
           r.admission_number,
           r.full_name,
-          r.section_name || '-',
+          [r.class_name || '', r.section_name ? `Sec ${r.section_name}` : ''].filter(Boolean).join(' · ') || '-',
           String(r.total_days),
           { text: String(r.present), color: [21, 128, 61] },
           { text: String(r.absent), color: r.absent > 0 ? [185, 28, 28] : [51, 65, 85] },
@@ -660,6 +708,7 @@ export const StudentAttendanceModule: React.FC = () => {
         'Roll No',
         'Admission No',
         'Student Name',
+        'Class',
         'Section',
         'Working Days',
         'Present',
@@ -672,6 +721,7 @@ export const StudentAttendanceModule: React.FC = () => {
         r.roll_number,
         r.admission_number,
         r.full_name,
+        r.class_name || '',
         r.section_name || '',
         r.total_days,
         r.present,
@@ -751,11 +801,16 @@ export const StudentAttendanceModule: React.FC = () => {
             <div>
               <label className={labelClass}>Class</label>
               <select value={classId} onChange={(e) => setClassId(e.target.value)} className={inputClass}>
-                {classes.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
+                <option value="ALL">All Classes ({totalStudentsCount})</option>
+                {classes.map((c) => {
+                  const cnt = c.active_student_count ?? c.total_student_count;
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                      {cnt !== undefined ? ` (${cnt})` : ''}
+                    </option>
+                  );
+                })}
               </select>
             </div>
             <div>
@@ -763,6 +818,7 @@ export const StudentAttendanceModule: React.FC = () => {
               <select
                 value={sectionId}
                 onChange={(e) => setSectionId(e.target.value)}
+                disabled={classId === 'ALL'}
                 className={inputClass}
               >
                 <option value="">All Sections</option>
@@ -820,10 +876,19 @@ export const StudentAttendanceModule: React.FC = () => {
                   type="button"
                   disabled={dailyRows.length === 0}
                   onClick={handleMarkAllPresent}
-                  className={secondaryBtnClass}
+                  onDoubleClick={(e) => {
+                    e.preventDefault();
+                    handleClearAllPresent();
+                  }}
+                  title="Click to mark all Present · Click again or double-click to clear Present"
+                  className={
+                    allMarkedPresent
+                      ? 'inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[40px] sm:min-h-0 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-400 rounded-md hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer'
+                      : secondaryBtnClass
+                  }
                 >
                   <CheckCheck className="w-3.5 h-3.5 text-[#15803D]" />
-                  <span>Mark All Present</span>
+                  <span>{allMarkedPresent ? 'Clear All Present' : 'Mark All Present'}</span>
                 </button>
                 <button
                   type="button"
@@ -897,8 +962,12 @@ export const StudentAttendanceModule: React.FC = () => {
                           </td>
                           <td className="px-3 py-2.5 whitespace-nowrap">
                             <p className="font-semibold text-slate-900">{row.full_name}</p>
-                            {row.section_name && (
-                              <p className="text-[10px] text-slate-500">Section {row.section_name}</p>
+                            {(row.class_name || row.section_name) && (
+                              <p className="text-[10px] text-slate-500">
+                                {[row.class_name, row.section_name ? `Section ${row.section_name}` : '']
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </p>
                             )}
                           </td>
                           <td className="px-3 py-2 whitespace-nowrap">
@@ -1188,16 +1257,26 @@ export const StudentAttendanceModule: React.FC = () => {
             <div>
               <label className={labelClass}>Class</label>
               <select value={classId} onChange={(e) => setClassId(e.target.value)} className={inputClass}>
-                {classes.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
+                <option value="ALL">All Classes ({totalStudentsCount})</option>
+                {classes.map((c) => {
+                  const cnt = c.active_student_count ?? c.total_student_count;
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                      {cnt !== undefined ? ` (${cnt})` : ''}
+                    </option>
+                  );
+                })}
               </select>
             </div>
             <div>
               <label className={labelClass}>Section</label>
-              <select value={sectionId} onChange={(e) => setSectionId(e.target.value)} className={inputClass}>
+              <select
+                value={sectionId}
+                onChange={(e) => setSectionId(e.target.value)}
+                disabled={classId === 'ALL'}
+                className={inputClass}
+              >
                 <option value="">All Sections</option>
                 {(activeClass?.sections || []).map((sec) => (
                   <option key={sec.id} value={sec.id}>
@@ -1294,7 +1373,7 @@ export const StudentAttendanceModule: React.FC = () => {
                       <th className="px-3 py-2.5 text-right font-semibold">Roll</th>
                       <th className="px-3 py-2.5 text-left font-semibold">Adm No</th>
                       <th className="px-3 py-2.5 text-left font-semibold">Student Name</th>
-                      <th className="px-3 py-2.5 text-center font-semibold">Sec</th>
+                      <th className="px-3 py-2.5 text-center font-semibold">Class / Sec</th>
                       <th className="px-3 py-2.5 text-right font-semibold">Working Days</th>
                       <th className="px-3 py-2.5 text-right font-semibold">Present</th>
                       <th className="px-3 py-2.5 text-right font-semibold">Absent</th>
@@ -1313,7 +1392,11 @@ export const StudentAttendanceModule: React.FC = () => {
                         <td className="px-3 py-2.5 font-semibold text-slate-900 whitespace-nowrap">
                           {r.full_name}
                         </td>
-                        <td className="px-3 py-2.5 text-center text-slate-600">{r.section_name || '—'}</td>
+                        <td className="px-3 py-2.5 text-center text-slate-600 whitespace-nowrap">
+                          {[r.class_name, r.section_name ? `Sec ${r.section_name}` : '']
+                            .filter(Boolean)
+                            .join(' · ') || '—'}
+                        </td>
                         <td className="px-3 py-2.5 text-right font-mono tabular-nums">{r.total_days}</td>
                         <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[#15803D] font-semibold">
                           {r.present}

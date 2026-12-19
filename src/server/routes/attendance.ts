@@ -322,33 +322,53 @@ adminAttendanceRouter.get('/students', async (req: AuthedRequest, res) => {
         ? sessionIdParam
         : await getCurrentSessionId();
 
-    const classId = Number(req.query.classId);
-    const sectionId = req.query.sectionId ? Number(req.query.sectionId) : null;
+    const rawClassId = typeof req.query.classId === 'string' ? req.query.classId.trim() : 'ALL';
+    const isAllClasses = !rawClassId || rawClassId.toUpperCase() === 'ALL' || rawClassId === '0';
+    const classId = isAllClasses ? null : Number(rawClassId);
+    const sectionId = !isAllClasses && req.query.sectionId ? Number(req.query.sectionId) : null;
 
-    if (!sessionId || !Number.isInteger(classId) || classId <= 0) {
-      res.status(400).json({ error: 'academicSessionId and classId are required.' });
+    if (!sessionId || (!isAllClasses && (!Number.isInteger(classId) || (classId ?? 0) <= 0))) {
+      res.status(400).json({ error: 'Valid academicSessionId and classId (or ALL) are required.' });
       return;
     }
 
-    let enrollQuery = sb
-      .from('student_enrollments')
-      .select('student_id, roll_number, section_id')
-      .eq('academic_session_id', sessionId)
-      .eq('class_id', classId)
-      .neq('status', 'WITHDRAWN');
+    const [enrollments, secRows, allClasses, { data: sessRow }] = await Promise.all([
+      fetchAllRows<{
+        student_id: number;
+        class_id: number;
+        roll_number: number;
+        section_id: number | null;
+      }>((from, to) => {
+        let q = sb
+          .from('student_enrollments')
+          .select('student_id, class_id, roll_number, section_id')
+          .eq('academic_session_id', sessionId)
+          .neq('status', 'WITHDRAWN');
+        if (!isAllClasses && classId) {
+          q = q.eq('class_id', classId);
+        }
+        if (sectionId && Number.isInteger(sectionId) && sectionId > 0) {
+          q = q.eq('section_id', sectionId);
+        }
+        return q.range(from, to);
+      }),
+      fetchAllRows<{ id: number; name: string }>((from, to) => {
+        let q = sb.from('sections').select('id, name');
+        if (!isAllClasses && classId) q = q.eq('class_id', classId);
+        return q.range(from, to);
+      }),
+      fetchAllRows<{ id: number; name: string; numeric_order: number }>((from, to) =>
+        sb.from('classes').select('id, name, numeric_order').range(from, to)
+      ),
+      sb.from('academic_sessions').select('id, name').eq('id', sessionId).maybeSingle(),
+    ]);
 
-    if (sectionId && Number.isInteger(sectionId) && sectionId > 0) {
-      enrollQuery = enrollQuery.eq('section_id', sectionId);
-    }
-
-    const [{ data: enrollments, error: enErr }, { data: secRows }, { data: clsRow }, { data: sessRow }] =
-      await Promise.all([
-        enrollQuery,
-        sb.from('sections').select('id, name').eq('class_id', classId),
-        sb.from('classes').select('id, name').eq('id', classId).maybeSingle(),
-        sb.from('academic_sessions').select('id, name').eq('id', sessionId).maybeSingle(),
-      ]);
-    if (enErr) throw new SupabaseQueryError(enErr.message, enErr.code);
+    const classMap = new Map(allClasses.map((c) => [Number(c.id), c]));
+    const activeClassName = isAllClasses
+      ? 'All Classes'
+      : classId
+        ? classMap.get(classId)?.name || ''
+        : '';
 
     const studentIds = (enrollments ?? []).map((e) => Number(e.student_id));
     if (studentIds.length === 0) {
@@ -356,8 +376,8 @@ adminAttendanceRouter.get('/students', async (req: AuthedRequest, res) => {
         date: dateParam,
         academicSessionId: sessionId,
         sessionName: sessRow?.name || '',
-        classId,
-        className: clsRow?.name || '',
+        classId: isAllClasses ? 'ALL' : classId,
+        className: activeClassName,
         sectionId,
         rows: [],
         summary: { total: 0, marked: 0, present: 0, absent: 0, late: 0, leave: 0, unmarked: 0 },
@@ -420,6 +440,7 @@ adminAttendanceRouter.get('/students', async (req: AuthedRequest, res) => {
         else if (att?.status === 'LEAVE') leave += 1;
         else unmarked += 1;
 
+        const clsInfo = classMap.get(Number(se.class_id));
         return {
           attendance_id: att ? Number(att.id) : null,
           student_id: sid,
@@ -429,6 +450,9 @@ adminAttendanceRouter.get('/students', async (req: AuthedRequest, res) => {
           full_name: st.full_name,
           guardian_name: st.guardian_name || '',
           guardian_phone: st.guardian_phone || '',
+          class_id: Number(se.class_id),
+          class_name: clsInfo?.name || '',
+          _class_order: clsInfo?.numeric_order ?? 999,
           section_id: se.section_id ? Number(se.section_id) : null,
           section_name: se.section_id ? secMap.get(Number(se.section_id)) ?? null : null,
           status: att ? att.status : null,
@@ -439,17 +463,20 @@ adminAttendanceRouter.get('/students', async (req: AuthedRequest, res) => {
       .filter((x): x is NonNullable<typeof x> => x !== null)
       .sort(
         (a, b) =>
+          a._class_order - b._class_order ||
+          a.class_name.localeCompare(b.class_name) ||
           (a.section_name || '').localeCompare(b.section_name || '') ||
           a.roll_number - b.roll_number ||
           a.full_name.localeCompare(b.full_name)
-      );
+      )
+      .map(({ _class_order: _ignored, ...rest }) => rest);
 
     res.json({
       date: dateParam,
       academicSessionId: sessionId,
       sessionName: sessRow?.name || '',
-      classId,
-      className: clsRow?.name || '',
+      classId: isAllClasses ? 'ALL' : classId,
+      className: activeClassName,
       sectionId,
       rows,
       summary: {
@@ -474,9 +501,15 @@ adminAttendanceRouter.post('/students/bulk', async (req: AuthedRequest, res) => 
     return;
   }
   const sessionId = Number(academicSessionId);
-  const cid = Number(classId);
-  if (!Number.isInteger(sessionId) || sessionId <= 0 || !Number.isInteger(cid) || cid <= 0) {
-    res.status(400).json({ error: 'Valid academicSessionId and classId are required.' });
+  const isAllClasses =
+    classId === undefined ||
+    classId === null ||
+    String(classId).trim().toUpperCase() === 'ALL' ||
+    Number(classId) === 0;
+  const cid = isAllClasses ? null : Number(classId);
+
+  if (!Number.isInteger(sessionId) || sessionId <= 0 || (!isAllClasses && (!Number.isInteger(cid) || (cid ?? 0) <= 0))) {
+    res.status(400).json({ error: 'Valid academicSessionId and classId (or ALL) are required.' });
     return;
   }
   if (!Array.isArray(records) || records.length === 0) {
@@ -486,16 +519,30 @@ adminAttendanceRouter.post('/students/bulk', async (req: AuthedRequest, res) => 
 
   try {
     const sb = getSupabase();
-    const { data: enrollments, error: enErr } = await sb
-      .from('student_enrollments')
-      .select('student_id, section_id')
-      .eq('academic_session_id', sessionId)
-      .eq('class_id', cid)
-      .neq('status', 'WITHDRAWN');
-    if (enErr) throw new SupabaseQueryError(enErr.message, enErr.code);
+    const enrollments = await fetchAllRows<{
+      student_id: number;
+      class_id: number;
+      section_id: number | null;
+    }>((from, to) => {
+      let q = sb
+        .from('student_enrollments')
+        .select('student_id, class_id, section_id')
+        .eq('academic_session_id', sessionId)
+        .neq('status', 'WITHDRAWN');
+      if (!isAllClasses && cid) {
+        q = q.eq('class_id', cid);
+      }
+      return q.range(from, to);
+    });
 
     const enrolledMap = new Map(
-      (enrollments ?? []).map((e) => [Number(e.student_id), e.section_id ? Number(e.section_id) : null])
+      enrollments.map((e) => [
+        Number(e.student_id),
+        {
+          classId: Number(e.class_id),
+          sectionId: e.section_id ? Number(e.section_id) : null,
+        },
+      ])
     );
 
     const nowIso = new Date().toISOString();
@@ -510,7 +557,8 @@ adminAttendanceRouter.post('/students/bulk', async (req: AuthedRequest, res) => 
         res.status(400).json({ error: `Invalid attendance status "${status}".` });
         return;
       }
-      if (!enrolledMap.has(studentId)) {
+      const enr = enrolledMap.get(studentId);
+      if (!enr) {
         res.status(400).json({ error: `Student ID ${studentId} is not enrolled in this class/session.` });
         return;
       }
@@ -518,8 +566,8 @@ adminAttendanceRouter.post('/students/bulk', async (req: AuthedRequest, res) => 
       upserts.push({
         student_id: studentId,
         academic_session_id: sessionId,
-        class_id: cid,
-        section_id: enrolledMap.get(studentId) ?? null,
+        class_id: enr.classId,
+        section_id: enr.sectionId,
         attendance_date: date,
         status,
         remarks: sanitizeRemarks(rec?.remarks),
@@ -533,10 +581,14 @@ adminAttendanceRouter.post('/students/bulk', async (req: AuthedRequest, res) => 
       return;
     }
 
-    const { error: upErr } = await sb
-      .from('student_attendance')
-      .upsert(upserts, { onConflict: 'student_id,attendance_date' });
-    if (upErr) throw new SupabaseQueryError(upErr.message, upErr.code);
+    // Save in safe chunks of 200 rows
+    for (let i = 0; i < upserts.length; i += 200) {
+      const batch = upserts.slice(i, i + 200);
+      const { error: upErr } = await sb
+        .from('student_attendance')
+        .upsert(batch, { onConflict: 'student_id,attendance_date' });
+      if (upErr) throw new SupabaseQueryError(upErr.message, upErr.code);
+    }
 
     await logActivity({
       actorUserId: req.auth!.userId,
@@ -544,7 +596,7 @@ adminAttendanceRouter.post('/students/bulk', async (req: AuthedRequest, res) => 
       actorRole: req.auth!.role,
       action: 'SAVE_STUDENT_ATTENDANCE',
       entityType: 'student_attendance',
-      entityId: `${cid}:${date}`,
+      entityId: `${isAllClasses ? 'ALL' : cid}:${date}`,
       summary: `Saved attendance for ${upserts.length} student(s) on ${date}.`,
       ipAddress: getClientIp(req),
     });
@@ -712,16 +764,18 @@ adminAttendanceRouter.get('/students/report', async (req: AuthedRequest, res) =>
     const now = new Date();
     const year = Math.max(2000, Math.min(2100, Number(req.query.year) || now.getFullYear()));
     const month = Math.max(1, Math.min(12, Number(req.query.month) || now.getMonth() + 1));
-    const classId = Number(req.query.classId);
-    const sectionId = req.query.sectionId ? Number(req.query.sectionId) : null;
+    const rawClassId = typeof req.query.classId === 'string' ? req.query.classId.trim() : 'ALL';
+    const isAllClasses = !rawClassId || rawClassId.toUpperCase() === 'ALL' || rawClassId === '0';
+    const classId = isAllClasses ? null : Number(rawClassId);
+    const sectionId = !isAllClasses && req.query.sectionId ? Number(req.query.sectionId) : null;
     const sessionIdParam = Number(req.query.academicSessionId);
     const sessionId =
       Number.isInteger(sessionIdParam) && sessionIdParam > 0
         ? sessionIdParam
         : await getCurrentSessionId();
 
-    if (!sessionId || !Number.isInteger(classId) || classId <= 0) {
-      res.status(400).json({ error: 'academicSessionId and classId are required.' });
+    if (!sessionId || (!isAllClasses && (!Number.isInteger(classId) || (classId ?? 0) <= 0))) {
+      res.status(400).json({ error: 'Valid academicSessionId and classId (or ALL) are required.' });
       return;
     }
 
@@ -730,24 +784,43 @@ adminAttendanceRouter.get('/students/report', async (req: AuthedRequest, res) =>
         ? getMonthDateRange(year, month)
         : { startDate: `${year}-01-01`, endDate: `${year}-12-31`, daysInMonth: 365 };
 
-    let enrollQuery = sb
-      .from('student_enrollments')
-      .select('student_id, roll_number, section_id')
-      .eq('academic_session_id', sessionId)
-      .eq('class_id', classId)
-      .neq('status', 'WITHDRAWN');
-    if (sectionId && Number.isInteger(sectionId) && sectionId > 0) {
-      enrollQuery = enrollQuery.eq('section_id', sectionId);
-    }
+    const [enrollments, allClasses, { data: sessRow }, secRows] = await Promise.all([
+      fetchAllRows<{
+        student_id: number;
+        class_id: number;
+        roll_number: number;
+        section_id: number | null;
+      }>((from, to) => {
+        let q = sb
+          .from('student_enrollments')
+          .select('student_id, class_id, roll_number, section_id')
+          .eq('academic_session_id', sessionId)
+          .neq('status', 'WITHDRAWN');
+        if (!isAllClasses && classId) {
+          q = q.eq('class_id', classId);
+        }
+        if (sectionId && Number.isInteger(sectionId) && sectionId > 0) {
+          q = q.eq('section_id', sectionId);
+        }
+        return q.range(from, to);
+      }),
+      fetchAllRows<{ id: number; name: string; numeric_order: number }>((from, to) =>
+        sb.from('classes').select('id, name, numeric_order').range(from, to)
+      ),
+      sb.from('academic_sessions').select('id, name').eq('id', sessionId).maybeSingle(),
+      fetchAllRows<{ id: number; name: string }>((from, to) => {
+        let q = sb.from('sections').select('id, name');
+        if (!isAllClasses && classId) q = q.eq('class_id', classId);
+        return q.range(from, to);
+      }),
+    ]);
 
-    const [{ data: enrollments, error: enErr }, { data: clsRow }, { data: sessRow }, { data: secRows }] =
-      await Promise.all([
-        enrollQuery,
-        sb.from('classes').select('id, name').eq('id', classId).maybeSingle(),
-        sb.from('academic_sessions').select('id, name').eq('id', sessionId).maybeSingle(),
-        sb.from('sections').select('id, name').eq('class_id', classId),
-      ]);
-    if (enErr) throw new SupabaseQueryError(enErr.message, enErr.code);
+    const classMap = new Map(allClasses.map((c) => [Number(c.id), c]));
+    const activeClassName = isAllClasses
+      ? 'All Classes'
+      : classId
+        ? classMap.get(classId)?.name || ''
+        : '';
 
     const studentIds = (enrollments ?? []).map((e) => Number(e.student_id));
     if (studentIds.length === 0) {
@@ -756,7 +829,7 @@ adminAttendanceRouter.get('/students/report', async (req: AuthedRequest, res) =>
         year,
         month: mode === 'monthly' ? month : null,
         sessionName: sessRow?.name || '',
-        className: clsRow?.name || '',
+        className: activeClassName,
         workingDays: 0,
         rows: [],
       });
@@ -810,11 +883,14 @@ adminAttendanceRouter.get('/students/report', async (req: AuthedRequest, res) =>
         const st = stMap.get(sid);
         if (!st || st.status === 'REMOVED') return null;
         const agg = byStudent.get(sid) || { present: 0, absent: 0, late: 0, leave: 0, total: 0 };
+        const clsInfo = classMap.get(Number(se.class_id));
         return {
           student_id: sid,
           admission_number: st.admission_number,
           roll_number: Number(se.roll_number),
           full_name: st.full_name,
+          class_name: clsInfo?.name || '',
+          _class_order: clsInfo?.numeric_order ?? 999,
           section_name: se.section_id ? secMap.get(Number(se.section_id)) ?? null : null,
           total_days: agg.total,
           present: agg.present,
@@ -827,10 +903,13 @@ adminAttendanceRouter.get('/students/report', async (req: AuthedRequest, res) =>
       .filter((x): x is NonNullable<typeof x> => x !== null)
       .sort(
         (a, b) =>
+          a._class_order - b._class_order ||
+          a.class_name.localeCompare(b.class_name) ||
           (a.section_name || '').localeCompare(b.section_name || '') ||
           a.roll_number - b.roll_number ||
           a.full_name.localeCompare(b.full_name)
-      );
+      )
+      .map(({ _class_order: _ignored, ...rest }) => rest);
 
     res.json({
       mode,
@@ -839,7 +918,7 @@ adminAttendanceRouter.get('/students/report', async (req: AuthedRequest, res) =>
       startDate: range.startDate,
       endDate: range.endDate,
       sessionName: sessRow?.name || '',
-      className: clsRow?.name || '',
+      className: activeClassName,
       workingDays: distinctDates.size,
       rows,
     });
