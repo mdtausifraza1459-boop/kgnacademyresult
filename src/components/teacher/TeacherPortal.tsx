@@ -4,6 +4,7 @@ import { apiRequest, formatNum, formatPercent, readImageFileAsDataUrl } from '..
 import { useAuth } from '../../context/AuthContext';
 import type { ExaminationRecord, MarksSheetRow, TeacherAssignmentItem } from '../../types';
 import { ProtectedImage } from '../ProtectedImage';
+import { TeacherAttendanceView } from './TeacherAttendanceView';
 import {
   EmptyState,
   PageHeader,
@@ -1071,6 +1072,11 @@ export const TeacherPortal: React.FC<{
         )}
       </div>
     );
+  }
+
+  // MY ATTENDANCE VIEW (Strictly read-only for teachers)
+  if (activeTab === 'attendance') {
+    return <TeacherAttendanceView />;
   }
 
   // PROFILE & PASSWORD VIEW

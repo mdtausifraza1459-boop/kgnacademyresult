@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Award, Eye, EyeOff, FileText, KeyRound, Pencil, Printer, Save, Trash2, Upload } from 'lucide-react';
+import { Award, Download, Eye, EyeOff, FileText, KeyRound, Pencil, Printer, Save, Trash2, Upload } from 'lucide-react';
 import { apiRequest, formatDate, formatNum, formatPercent, readImageFileAsDataUrl } from '../../lib/api';
+import { downloadReportCardsPdf, printReportCardsWithFallback } from '../../lib/reportCardPdf';
 import { useAuth } from '../../context/AuthContext';
 import type { ReportCardPayload } from '../../types';
 import { ProtectedImage } from '../ProtectedImage';
@@ -82,6 +83,7 @@ export const StudentPortal: React.FC<{
   const [reportCard, setReportCard] = useState<ReportCardPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [cardLoading, setCardLoading] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const [editingProfile, setEditingProfile] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
@@ -937,12 +939,42 @@ export const StudentPortal: React.FC<{
     );
   }
 
+  const handleDownloadReportPdf = async () => {
+    if (!reportCard || exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      const filename = await downloadReportCardsPdf([reportCard], brand.logoVersion);
+      notify('success', `Downloaded ${filename}`);
+    } catch (err: unknown) {
+      notify('error', err instanceof Error ? err.message : 'Unable to generate PDF.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handlePrintReport = async () => {
+    if (!reportCard || exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      await printReportCardsWithFallback([reportCard], brand.logoVersion, (filename) => {
+        notify(
+          'info',
+          `Browser print dialog is blocked here — downloaded ${filename} so you can print or save it.`
+        );
+      });
+    } catch (err: unknown) {
+      notify('error', err instanceof Error ? err.message : 'Unable to print or download PDF.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   if (activeTab === 'report-card') {
     return (
       <div>
         <PageHeader
           title="My Official Report Card"
-          description="Print on A4 paper or save as PDF directly from your browser."
+          description="Download your 1-page A4 PDF directly or print from your browser."
           actions={
             <>
               {results.length > 0 && (
@@ -964,12 +996,21 @@ export const StudentPortal: React.FC<{
               )}
               <button
                 type="button"
-                disabled={!reportCard}
-                onClick={() => window.print()}
-                className={primaryBtnClass}
+                disabled={!reportCard || exportingPdf}
+                onClick={handlePrintReport}
+                className={secondaryBtnClass}
               >
                 <Printer className="w-3.5 h-3.5" />
-                <span>Print / Download PDF</span>
+                <span>Print</span>
+              </button>
+              <button
+                type="button"
+                disabled={!reportCard || exportingPdf}
+                onClick={handleDownloadReportPdf}
+                className={primaryBtnClass}
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{exportingPdf ? 'Preparing PDF...' : 'Save PDF (A4)'}</span>
               </button>
             </>
           }

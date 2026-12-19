@@ -3936,3 +3936,248 @@ adminPeopleRouter.delete('/teacher-assignments/:id', async (req: AuthedRequest, 
     handleRouteError(res, err, 'Failed to remove assignment.');
   }
 });
+
+// ---------------------------------------------------------------------------
+// STUDENT ID CARD MASTER TEMPLATE & PER-STUDENT OVERRIDES
+// ---------------------------------------------------------------------------
+const DEFAULT_ID_CARD_TEMPLATE = {
+  templateVersion: 2,
+  headerTitle: 'KGN ACADEMY',
+  headerSubtitle: 'BABHANDIH · STUDENT ID',
+  validThru: '',
+  idLabel: 'Adm No',
+  principalTitle: 'Principal',
+  footerText: '',
+  defaultAddress: '',
+  applyDefaultAddressToAll: false,
+  headerBg: '#1B1E24',
+  headerTextColor: '#FFFFFF',
+  subtitleColor: '#D8B467',
+  accentColor: '#DC2626',
+  cardBg: '#FFFFFF',
+  nameColor: '#000000',
+  showIdNo: true,
+  showClassRoll: true,
+  showBloodGroup: true,
+  showGuardian: true,
+  showPhone: true,
+  showDob: false,
+  showAddress: false,
+  showValidThru: false,
+  showPrincipalSign: true,
+  showBarcode: false,
+};
+
+function normalizeIdCardTemplate(raw: Record<string, unknown> | null | undefined) {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_ID_CARD_TEMPLATE };
+  const merged = { ...DEFAULT_ID_CARD_TEMPLATE, ...raw };
+  // Upgrade older v1 saved templates once so requested defaults (no barcode, black name, principal sign) apply immediately
+  if (Number(raw.templateVersion) < 2 || !raw.templateVersion) {
+    merged.templateVersion = 2;
+    merged.showBarcode = false;
+    merged.showPrincipalSign = true;
+    merged.nameColor = '#000000';
+    merged.idLabel = 'Adm No';
+  }
+  return merged;
+}
+
+adminPeopleRouter.get('/id-cards/config', async (_req, res) => {
+  try {
+    const sb = getSupabase();
+    const [{ data: rows, error }, { data: sigRow }] = await Promise.all([
+      sb
+        .from('school_settings')
+        .select('key, value')
+        .in('key', ['id_card_template', 'id_card_student_meta', 'principal_title']),
+      sb
+        .from('principal_signature')
+        .select('id, label, uploaded_at')
+        .eq('is_active', 1)
+        .order('id', { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+    ]);
+    if (error) throw new SupabaseQueryError(error.message, error.code);
+
+    const map = new Map((rows ?? []).map((r) => [String(r.key), String(r.value)]));
+    let template = { ...DEFAULT_ID_CARD_TEMPLATE };
+    const rawTemplate = map.get('id_card_template');
+    if (rawTemplate) {
+      try {
+        template = normalizeIdCardTemplate(JSON.parse(rawTemplate) as Record<string, unknown>);
+      } catch {
+        // fallback to default
+      }
+    } else if (map.get('principal_title')) {
+      template.principalTitle = String(map.get('principal_title')).slice(0, 60);
+    }
+
+    let studentMeta: Record<string, { bloodGroup?: string; customSubtitle?: string; validThru?: string }> = {};
+    const rawMeta = map.get('id_card_student_meta');
+    if (rawMeta) {
+      try {
+        studentMeta = JSON.parse(rawMeta) as typeof studentMeta;
+      } catch {
+        studentMeta = {};
+      }
+    }
+
+    res.json({
+      template,
+      studentMeta,
+      hasPrincipalSignature: Boolean(sigRow),
+      principalSignature: sigRow || null,
+    });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to load ID card configuration.');
+  }
+});
+
+adminPeopleRouter.put('/id-cards/config', async (req: AuthedRequest, res) => {
+  const { template, studentId, override } = req.body ?? {};
+  try {
+    const sb = getSupabase();
+    const now = new Date().toISOString();
+
+    const { data: existingRows, error: fetchErr } = await sb
+      .from('school_settings')
+      .select('key, value')
+      .in('key', ['id_card_template', 'id_card_student_meta']);
+    if (fetchErr) throw new SupabaseQueryError(fetchErr.message, fetchErr.code);
+
+    const existingMap = new Map((existingRows ?? []).map((r) => [String(r.key), String(r.value)]));
+    const upserts: Array<{ key: string; value: string; updated_at: string }> = [];
+
+    let nextTemplate = { ...DEFAULT_ID_CARD_TEMPLATE };
+    try {
+      if (existingMap.get('id_card_template')) {
+        nextTemplate = normalizeIdCardTemplate(
+          JSON.parse(existingMap.get('id_card_template')!) as Record<string, unknown>
+        );
+      }
+    } catch {
+      // ignore
+    }
+
+    const pickHex = (val: unknown, fallback: string) =>
+      typeof val === 'string' && /^#[0-9A-Fa-f]{6}$/.test(val.trim()) ? val.trim() : fallback;
+
+    if (template && typeof template === 'object') {
+      const t = template as Record<string, unknown>;
+      nextTemplate = {
+        templateVersion: 2,
+        headerTitle:
+          typeof t.headerTitle === 'string' && t.headerTitle.trim()
+            ? t.headerTitle.trim().slice(0, 60)
+            : nextTemplate.headerTitle,
+        headerSubtitle:
+          typeof t.headerSubtitle === 'string'
+            ? t.headerSubtitle.trim().slice(0, 80)
+            : nextTemplate.headerSubtitle,
+        validThru:
+          typeof t.validThru === 'string' ? t.validThru.trim().slice(0, 40) : nextTemplate.validThru,
+        idLabel:
+          typeof t.idLabel === 'string' && t.idLabel.trim()
+            ? t.idLabel.trim().slice(0, 20)
+            : nextTemplate.idLabel,
+        principalTitle:
+          typeof t.principalTitle === 'string' && t.principalTitle.trim()
+            ? t.principalTitle.trim().slice(0, 40)
+            : nextTemplate.principalTitle,
+        footerText:
+          typeof t.footerText === 'string'
+            ? t.footerText.trim().slice(0, 120)
+            : nextTemplate.footerText,
+        defaultAddress:
+          typeof t.defaultAddress === 'string'
+            ? t.defaultAddress.trim().slice(0, 160)
+            : nextTemplate.defaultAddress,
+        applyDefaultAddressToAll:
+          typeof t.applyDefaultAddressToAll === 'boolean'
+            ? t.applyDefaultAddressToAll
+            : nextTemplate.applyDefaultAddressToAll,
+        headerBg: pickHex(t.headerBg, nextTemplate.headerBg),
+        headerTextColor: pickHex(t.headerTextColor, nextTemplate.headerTextColor),
+        subtitleColor: pickHex(t.subtitleColor, nextTemplate.subtitleColor),
+        accentColor: pickHex(t.accentColor, nextTemplate.accentColor),
+        cardBg: pickHex(t.cardBg, nextTemplate.cardBg),
+        nameColor: pickHex(t.nameColor, nextTemplate.nameColor),
+        showIdNo: typeof t.showIdNo === 'boolean' ? t.showIdNo : nextTemplate.showIdNo,
+        showClassRoll: typeof t.showClassRoll === 'boolean' ? t.showClassRoll : nextTemplate.showClassRoll,
+        showBloodGroup: typeof t.showBloodGroup === 'boolean' ? t.showBloodGroup : nextTemplate.showBloodGroup,
+        showGuardian: typeof t.showGuardian === 'boolean' ? t.showGuardian : nextTemplate.showGuardian,
+        showPhone: typeof t.showPhone === 'boolean' ? t.showPhone : nextTemplate.showPhone,
+        showDob: typeof t.showDob === 'boolean' ? t.showDob : nextTemplate.showDob,
+        showAddress: typeof t.showAddress === 'boolean' ? t.showAddress : nextTemplate.showAddress,
+        showValidThru: typeof t.showValidThru === 'boolean' ? t.showValidThru : nextTemplate.showValidThru,
+        showPrincipalSign:
+          typeof t.showPrincipalSign === 'boolean'
+            ? t.showPrincipalSign
+            : nextTemplate.showPrincipalSign,
+        showBarcode: typeof t.showBarcode === 'boolean' ? t.showBarcode : nextTemplate.showBarcode,
+      };
+      upserts.push({
+        key: 'id_card_template',
+        value: JSON.stringify(nextTemplate),
+        updated_at: now,
+      });
+    }
+
+    let nextMeta: Record<string, { bloodGroup?: string; customSubtitle?: string; validThru?: string }> = {};
+    try {
+      if (existingMap.get('id_card_student_meta')) {
+        nextMeta = JSON.parse(existingMap.get('id_card_student_meta')!) as typeof nextMeta;
+      }
+    } catch {
+      nextMeta = {};
+    }
+
+    if (studentId !== undefined && Number(studentId) > 0 && override && typeof override === 'object') {
+      const key = String(Number(studentId));
+      const ov = override as Record<string, unknown>;
+      const cleaned = {
+        bloodGroup: typeof ov.bloodGroup === 'string' ? ov.bloodGroup.trim().slice(0, 12) : '',
+        customSubtitle:
+          typeof ov.customSubtitle === 'string' ? ov.customSubtitle.trim().slice(0, 60) : '',
+        validThru: typeof ov.validThru === 'string' ? ov.validThru.trim().slice(0, 30) : '',
+      };
+      if (!cleaned.bloodGroup && !cleaned.customSubtitle && !cleaned.validThru) {
+        delete nextMeta[key];
+      } else {
+        nextMeta[key] = cleaned;
+      }
+      upserts.push({
+        key: 'id_card_student_meta',
+        value: JSON.stringify(nextMeta),
+        updated_at: now,
+      });
+    }
+
+    if (upserts.length > 0) {
+      const { error: upErr } = await sb
+        .from('school_settings')
+        .upsert(upserts, { onConflict: 'key' });
+      if (upErr) throw new SupabaseQueryError(upErr.message, upErr.code);
+
+      await logActivity({
+        actorUserId: req.auth!.userId,
+        actorUsername: req.auth!.username,
+        actorRole: req.auth!.role,
+        action: 'UPDATE_ID_CARD_CONFIG',
+        entityType: 'id_card',
+        entityId: studentId ? Number(studentId) : undefined,
+        summary: studentId
+          ? `Updated ID card details for student #${studentId}.`
+          : 'Updated Master Student ID Card template.',
+        ipAddress: getClientIp(req),
+      });
+    }
+
+    res.json({ ok: true, template: nextTemplate, studentMeta: nextMeta });
+  } catch (err) {
+    handleRouteError(res, err, 'Failed to save ID card configuration.');
+  }
+});
+
+

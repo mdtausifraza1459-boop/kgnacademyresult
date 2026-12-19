@@ -8,6 +8,7 @@ import { authRouter } from './src/server/routes/auth.ts';
 import { adminPeopleRouter } from './src/server/routes/admin-people.ts';
 import { adminExamsRouter } from './src/server/routes/admin-exams.ts';
 import { studentRouter, teacherRouter } from './src/server/routes/portals.ts';
+import { adminAttendanceRouter, teacherAttendanceRouter } from './src/server/routes/attendance.ts';
 
 export async function createApp(): Promise<express.Express> {
   if (isSupabaseConfigured()) {
@@ -38,7 +39,9 @@ export async function createApp(): Promise<express.Express> {
   app.use('/api', authRouter);
   app.use('/api/admin', adminPeopleRouter);
   app.use('/api/admin', adminExamsRouter);
+  app.use('/api/admin/attendance', adminAttendanceRouter);
   app.use('/api/teacher', teacherRouter);
+  app.use('/api/teacher/attendance', teacherAttendanceRouter);
   app.use('/api/student', studentRouter);
 
   // Unknown API route handler

@@ -1,6 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Pencil, Plus, Printer, Search, Settings2, Trash2 } from 'lucide-react';
+import { FileDown, Pencil, Plus, Printer, Search, Settings2, Trash2 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import {
+  downloadInstitutionalTablePdf,
+  printTableWithPdfFallback,
+  type InstitutionalTablePdfOptions,
+} from '../../lib/tablePdf';
 import { useAuth } from '../../context/AuthContext';
 import type {
   AcademicSession,
@@ -145,6 +150,7 @@ export const TeacherSubjectsModule: React.FC = () => {
 
   // Delete confirmation
   const [deleteTarget, setDeleteTarget] = useState<TeacherAssignmentItem | null>(null);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const loadMeta = useCallback(async () => {
     const [sessRes, clsRes, subRes] = await Promise.all([
@@ -339,6 +345,58 @@ export const TeacherSubjectsModule: React.FC = () => {
   const activeSession = sessions.find((s) => String(s.id) === selectedSessionId);
   const schoolAddress = brand.schoolAddress || DEFAULT_SCHOOL_ADDRESS;
 
+  const buildPdfOptions = (): InstitutionalTablePdfOptions => ({
+    title: 'Teacher-Wise Subject Allocation Sheet',
+    subtitle: activeSession ? `Academic Session ${activeSession.name}` : undefined,
+    schoolAddress,
+    hasCustomLogo: brand.hasCustomLogo,
+    logoVersion: brand.logoVersion,
+    filename: `KGN_Academy_Teacher_Subjects_${(activeSession?.name || 'Sheet').replace(/[^a-z0-9]+/gi, '_')}.pdf`,
+    orientation: 'portrait',
+    columns: [
+      { header: 'Teacher Name', width: 50, align: 'left', bold: true },
+      { header: 'Subjects and Classes', width: 136, align: 'left' },
+    ],
+    rows: filteredRows.map(({ teacher, summaryText }) => [
+      {
+        text: teacher.status !== 'ACTIVE' ? `${teacher.full_name} (${teacher.status})` : teacher.full_name,
+        color: [11, 34, 57],
+        bold: true,
+      },
+      summaryText || 'No subjects assigned for this session',
+    ]),
+  });
+
+  const handleSavePdf = async () => {
+    if (filteredRows.length === 0 || exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      const filename = await downloadInstitutionalTablePdf(buildPdfOptions());
+      notify('success', `Saved ${filename}`);
+    } catch (err: unknown) {
+      notify('error', err instanceof Error ? err.message : 'Unable to generate PDF.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handlePrintSheet = async () => {
+    if (filteredRows.length === 0 || exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      await printTableWithPdfFallback(buildPdfOptions(), (filename) => {
+        notify(
+          'info',
+          `Browser print dialog is blocked here — downloaded ${filename} so you can print or share it.`
+        );
+      });
+    } catch (err: unknown) {
+      notify('error', err instanceof Error ? err.message : 'Unable to print or download PDF.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="print:hidden">
@@ -365,12 +423,21 @@ export const TeacherSubjectsModule: React.FC = () => {
               </select>
               <button
                 type="button"
-                onClick={() => window.print()}
-                disabled={rows.length === 0}
+                onClick={handlePrintSheet}
+                disabled={filteredRows.length === 0 || exportingPdf}
                 className={secondaryBtnClass}
               >
                 <Printer className="w-3.5 h-3.5" />
-                <span>Print Sheet</span>
+                <span>Print</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSavePdf}
+                disabled={filteredRows.length === 0 || exportingPdf}
+                className={secondaryBtnClass}
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                <span>{exportingPdf ? 'Preparing PDF...' : 'Save PDF (A4)'}</span>
               </button>
               <button
                 type="button"
@@ -435,7 +502,7 @@ export const TeacherSubjectsModule: React.FC = () => {
         />
         <div>
           <h1 className="font-display text-xl font-extrabold text-[#0B2239]">
-            KGN ACADEMY · BERMA
+            KGN ACADEMY · BABHANDIH
           </h1>
           <p className="text-xs text-slate-600">{schoolAddress}</p>
           <p className="text-xs font-semibold text-[#15803D] mt-1">

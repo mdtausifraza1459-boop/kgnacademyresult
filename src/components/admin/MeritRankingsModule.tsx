@@ -1,9 +1,22 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Download, RefreshCw, Printer } from 'lucide-react';
+import { Download, FileDown, RefreshCw, Printer } from 'lucide-react';
 import { apiRequest, downloadProtectedFile, formatNum, formatPercent } from '../../lib/api';
+import {
+  downloadInstitutionalTablePdf,
+  printTableWithPdfFallback,
+  type InstitutionalTablePdfOptions,
+} from '../../lib/tablePdf';
 import { useAuth } from '../../context/AuthContext';
 import type { AcademicSession, ClassRecord, ExaminationRecord } from '../../types';
-import { EmptyState, PageHeader, StatusText, inputClass, labelClass, secondaryBtnClass } from '../UiPrimitives';
+import {
+  EmptyState,
+  PageHeader,
+  StatusText,
+  inputClass,
+  labelClass,
+  primaryBtnClass,
+  secondaryBtnClass,
+} from '../UiPrimitives';
 
 interface RankingRow {
   rank_position: number;
@@ -25,7 +38,7 @@ interface RankingRow {
 }
 
 export const MeritRankingsModule: React.FC = () => {
-  const { notify } = useAuth();
+  const { notify, brand } = useAuth();
   const [sessions, setSessions] = useState<AcademicSession[]>([]);
   const [classes, setClasses] = useState<ClassRecord[]>([]);
   const [exams, setExams] = useState<ExaminationRecord[]>([]);
@@ -38,6 +51,7 @@ export const MeritRankingsModule: React.FC = () => {
   const [policy, setPolicy] = useState<'COMPETITION' | 'DENSE'>('COMPETITION');
   const [excludedCount, setExcludedCount] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   useEffect(() => {
     Promise.all([
@@ -118,6 +132,78 @@ export const MeritRankingsModule: React.FC = () => {
   const activeExam = exams.find((e) => String(e.id) === examId);
   const activeClass = classes.find((c) => String(c.id) === classId);
 
+  const buildPdfOptions = (): InstitutionalTablePdfOptions => {
+    const classClean = (activeClass?.name || 'Class').replace(/[^a-z0-9]+/gi, '_');
+    const examClean = (activeExam?.name || 'Exam').replace(/[^a-z0-9]+/gi, '_');
+    return {
+      title: `${activeClass?.name || 'Class'} — Official Merit Ranking List`,
+      subtitle: `${activeExam?.name || ''} · Session ${activeSession?.name || ''} · Tie Policy: ${
+        policy === 'DENSE' ? 'Dense (1, 2, 2, 3)' : 'Standard Competition (1, 2, 2, 4)'
+      }`,
+      schoolAddress: brand.schoolAddress,
+      hasCustomLogo: brand.hasCustomLogo,
+      logoVersion: brand.logoVersion,
+      filename: `KGN_Academy_Merit_List_${classClean}_${examClean}.pdf`,
+      orientation: 'portrait',
+      columns: [
+        { header: 'Rank', width: 14, align: 'center', bold: true },
+        { header: 'Student Name', width: 46, align: 'left', bold: true },
+        { header: 'Adm. No.', width: 22, align: 'left' },
+        { header: 'Roll', width: 14, align: 'right' },
+        { header: 'Total Marks', width: 26, align: 'right' },
+        { header: 'Overall %', width: 20, align: 'right', bold: true },
+        { header: 'Grade', width: 14, align: 'center', bold: true },
+        { header: 'Result', width: 15, align: 'left', bold: true },
+        { header: 'Status', width: 17, align: 'left' },
+      ],
+      rows: rankings.map((r) => [
+        { text: `#${r.rank_position}`, color: [15, 36, 56], bold: true },
+        r.section_name ? `${r.full_name} (Sec ${r.section_name})` : r.full_name,
+        r.admission_number,
+        String(r.roll_number),
+        `${formatNum(r.total_obtained_marks)} / ${formatNum(r.total_max_marks)}`,
+        formatPercent(r.overall_percentage),
+        r.final_grade,
+        {
+          text: r.pass_fail_status === 'PASS' ? 'Pass' : 'Fail',
+          color: r.pass_fail_status === 'PASS' ? [4, 120, 87] : [185, 28, 28],
+          bold: true,
+        },
+        r.result_status === 'PUBLISHED' ? 'Published' : r.result_status,
+      ]),
+    };
+  };
+
+  const handleSavePdf = async () => {
+    if (rankings.length === 0 || exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      const filename = await downloadInstitutionalTablePdf(buildPdfOptions());
+      notify('success', `Saved ${filename}`);
+    } catch (err: unknown) {
+      notify('error', err instanceof Error ? err.message : 'Unable to generate Merit List PDF.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handlePrintList = async () => {
+    if (rankings.length === 0 || exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      await printTableWithPdfFallback(buildPdfOptions(), (filename) => {
+        notify(
+          'info',
+          `Browser print dialog is blocked here — downloaded ${filename} so you can print or share it.`
+        );
+      });
+    } catch (err: unknown) {
+      notify('error', err instanceof Error ? err.message : 'Unable to print or download PDF.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   return (
     <div>
       <PageHeader
@@ -139,7 +225,7 @@ export const MeritRankingsModule: React.FC = () => {
               onClick={() =>
                 downloadProtectedFile(
                   `/api/admin/merit-rankings/export/csv?academicSessionId=${sessionId}&examinationId=${examId}&classId=${classId}`,
-                  'berma-merit-list.csv'
+                  'kgn-merit-list.csv'
                 ).catch((e) => notify('error', e.message))
               }
               disabled={rankings.length === 0}
@@ -150,12 +236,21 @@ export const MeritRankingsModule: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => window.print()}
-              disabled={rankings.length === 0}
+              onClick={handlePrintList}
+              disabled={rankings.length === 0 || exportingPdf}
               className={secondaryBtnClass}
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>Print List</span>
+              <span>Print</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSavePdf}
+              disabled={rankings.length === 0 || exportingPdf}
+              className={primaryBtnClass}
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              <span>{exportingPdf ? 'Preparing PDF...' : 'Save PDF (A4)'}</span>
             </button>
           </>
         }
@@ -217,7 +312,7 @@ export const MeritRankingsModule: React.FC = () => {
           <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-bold text-slate-900">
-                BERMA — {activeClass?.name} Merit List
+                KGN Academy — {activeClass?.name} Merit List
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 {activeExam?.name} · Session {activeSession?.name} · Tie policy:{' '}

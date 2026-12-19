@@ -13,8 +13,11 @@ import type { RoleCode } from './types';
 import { AdminDashboard } from './components/admin/AdminDashboard';
 import { StudentAdmissionForm } from './components/admin/StudentAdmissionForm';
 import { StudentsModule } from './components/admin/StudentsModule';
+import { IdCardsModule } from './components/admin/IdCardsModule';
 import { StudentCredentialsModule } from './components/admin/StudentCredentialsModule';
 import { TeachersModule } from './components/admin/TeachersModule';
+import { StudentAttendanceModule } from './components/admin/StudentAttendanceModule';
+import { TeacherAttendanceModule } from './components/admin/TeacherAttendanceModule';
 import { TeacherSubjectsModule } from './components/admin/TeacherSubjectsModule';
 import { ClassesSessionsModule } from './components/admin/ClassesSessionsModule';
 import { SubjectsModule } from './components/admin/SubjectsModule';
@@ -131,10 +134,16 @@ const BermaWorkspace: React.FC = () => {
               focusSearchSignal={focusStudentSearch}
             />
           );
+        case 'id-cards':
+          return <IdCardsModule />;
         case 'student-credentials':
           return <StudentCredentialsModule />;
         case 'teachers':
           return <TeachersModule onOpenAssignments={() => setActiveTab('teacher-subjects')} />;
+        case 'student-attendance':
+          return <StudentAttendanceModule />;
+        case 'teacher-attendance':
+          return <TeacherAttendanceModule />;
         case 'teacher-subjects':
           return <TeacherSubjectsModule />;
         case 'classes':

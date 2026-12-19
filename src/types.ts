@@ -260,3 +260,39 @@ export interface ToastMessage {
   type: 'success' | 'error' | 'info';
   message: string;
 }
+
+export interface IdCardTemplateConfig {
+  templateVersion?: number;
+  headerTitle: string;
+  headerSubtitle: string;
+  validThru: string;
+  idLabel: string;
+  principalTitle: string;
+  footerText: string;
+  defaultAddress: string;
+  applyDefaultAddressToAll: boolean;
+  headerBg: string;
+  headerTextColor: string;
+  subtitleColor: string;
+  accentColor: string;
+  cardBg: string;
+  nameColor: string;
+  showIdNo: boolean;
+  showClassRoll: boolean;
+  showBloodGroup: boolean;
+  showGuardian: boolean;
+  showPhone: boolean;
+  showDob: boolean;
+  showAddress: boolean;
+  showValidThru: boolean;
+  showPrincipalSign: boolean;
+  showBarcode: boolean;
+}
+
+export interface IdCardStudentOverride {
+  bloodGroup?: string;
+  customSubtitle?: string;
+  validThru?: string;
+}
+
+

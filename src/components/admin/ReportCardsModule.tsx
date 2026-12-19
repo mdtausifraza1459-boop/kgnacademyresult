@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Printer } from 'lucide-react';
+import { Download, Printer } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { downloadReportCardsPdf, printReportCardsWithFallback } from '../../lib/reportCardPdf';
 import { useAuth } from '../../context/AuthContext';
 import type {
   AcademicSession,
@@ -10,7 +11,14 @@ import type {
   StudentRecord,
 } from '../../types';
 import { ReportCardSheet } from '../ReportCardSheet';
-import { EmptyState, PageHeader, inputClass, labelClass, primaryBtnClass } from '../UiPrimitives';
+import {
+  EmptyState,
+  PageHeader,
+  inputClass,
+  labelClass,
+  primaryBtnClass,
+  secondaryBtnClass,
+} from '../UiPrimitives';
 
 export const ReportCardsModule: React.FC = () => {
   const { notify, brand, mediaVersion } = useAuth();
@@ -27,6 +35,7 @@ export const ReportCardsModule: React.FC = () => {
 
   const [cards, setCards] = useState<ReportCardPayload[]>([]);
   const [loading, setLoading] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   useEffect(() => {
     Promise.all([
@@ -110,25 +119,68 @@ export const ReportCardsModule: React.FC = () => {
     };
   }, [sessionId, examId, classId, studentId, mode, notify]);
 
+  const handleDownloadPdf = async () => {
+    if (cards.length === 0 || exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      const filename = await downloadReportCardsPdf(cards, brand.logoVersion);
+      notify('success', `Saved ${filename}`);
+    } catch (err: unknown) {
+      notify('error', err instanceof Error ? err.message : 'Unable to generate PDF.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handlePrint = async () => {
+    if (cards.length === 0 || exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      await printReportCardsWithFallback(cards, brand.logoVersion, (filename) => {
+        notify(
+          'info',
+          `Browser print dialog is blocked here — downloaded ${filename} so you can print or share it.`
+        );
+      });
+    } catch (err: unknown) {
+      notify('error', err instanceof Error ? err.message : 'Unable to print or save PDF.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   return (
     <div>
       <PageHeader
         title="Official Report Cards"
-        description="Preview, print on 1 single A4 page, or save official PDF report cards with Teacher’s & Principal’s signatures."
+        description="Preview, print on 1 single A4 page, or download official PDF report cards with Teacher’s & Principal’s signatures."
         actions={
-          <button
-            type="button"
-            disabled={cards.length === 0}
-            onClick={() => window.print()}
-            className={primaryBtnClass}
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>
-              {mode === 'batch' && cards.length > 1
-                ? `Print / Save PDF (${cards.length} Cards)`
-                : 'Print / Save PDF (A4)'}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={cards.length === 0 || exportingPdf}
+              onClick={handlePrint}
+              className={secondaryBtnClass}
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Print</span>
+            </button>
+            <button
+              type="button"
+              disabled={cards.length === 0 || exportingPdf}
+              onClick={handleDownloadPdf}
+              className={primaryBtnClass}
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>
+                {exportingPdf
+                  ? 'Preparing PDF...'
+                  : mode === 'batch' && cards.length > 1
+                  ? `Save PDF (${cards.length} Cards)`
+                  : 'Save PDF (A4)'}
+              </span>
+            </button>
+          </div>
         }
       />
 
@@ -155,7 +207,7 @@ export const ReportCardsModule: React.FC = () => {
             </button>
           </div>
           <p className="text-xs text-slate-500">
-            In the print dialog, choose <strong>Save as PDF</strong> and paper size <strong>A4</strong>.
+            Use <strong>Save PDF (A4)</strong> for direct download on any phone or computer, or <strong>Print</strong> for a paper copy.
           </p>
         </div>
 

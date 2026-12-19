@@ -18,6 +18,9 @@ import {
   UserCircle,
   UserPlus,
   KeyRound,
+  IdCard,
+  CalendarCheck2,
+  UserCheck,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { SchoolLogo } from './UiPrimitives';
@@ -33,8 +36,11 @@ export const ADMIN_NAV: NavItem[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, group: 'Overview' },
   { id: 'admission-form', label: 'Student Admission Form', icon: UserPlus, group: 'Directory' },
   { id: 'students', label: 'Students', icon: Users, group: 'Directory' },
+  { id: 'id-cards', label: 'ID Cards', icon: IdCard, group: 'Directory' },
   { id: 'student-credentials', label: 'User & Pass', icon: KeyRound, group: 'Directory' },
   { id: 'teachers', label: 'Teachers', icon: GraduationCap, group: 'Directory' },
+  { id: 'student-attendance', label: 'Student Attendance', icon: CalendarCheck2, group: 'Attendance' },
+  { id: 'teacher-attendance', label: 'Teacher Attendance', icon: UserCheck, group: 'Attendance' },
   { id: 'teacher-subjects', label: 'Teacher & Subjects', icon: Link2, group: 'Academics' },
   { id: 'classes', label: 'Classes & Sessions', icon: Building2, group: 'Academics' },
   { id: 'subjects', label: 'Subjects', icon: BookOpen, group: 'Academics' },
@@ -50,6 +56,7 @@ export const TEACHER_NAV: NavItem[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, group: 'Workspace' },
   { id: 'assignments', label: 'My Classes & Subjects', icon: BookOpen, group: 'Workspace' },
   { id: 'marks', label: 'Enter Marks', icon: ClipboardCheck, group: 'Workspace' },
+  { id: 'attendance', label: 'My Attendance', icon: CalendarCheck2, group: 'Workspace' },
   { id: 'profile', label: 'Profile & Password', icon: UserCircle, group: 'Account' },
 ];
 

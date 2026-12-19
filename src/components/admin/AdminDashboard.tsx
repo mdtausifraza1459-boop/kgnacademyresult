@@ -1,17 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
+  CalendarCheck2,
   Check,
   CheckCircle2,
   Circle,
   Copy,
   Eye,
   EyeOff,
+  IdCard,
   KeyRound,
   LogOut,
   MapPin,
   Search,
   ShieldCheck,
+  UserCheck,
   UserPlus,
   Users,
 } from 'lucide-react';
@@ -249,7 +252,7 @@ export const AdminDashboard: React.FC<{ onNavigate: (tab: string) => void }> = (
       </section>
 
       {/* Admin Quick Actions Grid */}
-      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 gap-3">
         <button
           type="button"
           onClick={() => onNavigate('admission-form')}
@@ -258,6 +261,36 @@ export const AdminDashboard: React.FC<{ onNavigate: (tab: string) => void }> = (
           <UserPlus className="w-4 h-4 text-[#15803D]" aria-hidden="true" />
           <span className="text-xs font-semibold text-[#0B2239] group-hover:text-[#15803D] leading-snug">
             Add New Student Admission
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate('student-attendance')}
+          className="flex flex-col items-start gap-2 p-3.5 bg-white border border-slate-200 hover:border-[#15803D] rounded-lg text-left transition-colors cursor-pointer group"
+        >
+          <CalendarCheck2 className="w-4 h-4 text-[#15803D]" aria-hidden="true" />
+          <span className="text-xs font-semibold text-[#0B2239] group-hover:text-[#15803D] leading-snug">
+            Student Attendance
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate('teacher-attendance')}
+          className="flex flex-col items-start gap-2 p-3.5 bg-white border border-slate-200 hover:border-[#0B2239] rounded-lg text-left transition-colors cursor-pointer group"
+        >
+          <UserCheck className="w-4 h-4 text-[#0B2239]" aria-hidden="true" />
+          <span className="text-xs font-semibold text-[#0B2239] group-hover:text-[#15803D] leading-snug">
+            Teacher Attendance
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate('id-cards')}
+          className="flex flex-col items-start gap-2 p-3.5 bg-white border border-slate-200 hover:border-[#DC2626] rounded-lg text-left transition-colors cursor-pointer group"
+        >
+          <IdCard className="w-4 h-4 text-[#DC2626]" aria-hidden="true" />
+          <span className="text-xs font-semibold text-[#0B2239] group-hover:text-[#DC2626] leading-snug">
+            Student ID Cards
           </span>
         </button>
         <button

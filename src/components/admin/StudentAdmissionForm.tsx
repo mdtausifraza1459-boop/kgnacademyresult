@@ -347,7 +347,7 @@ export const StudentAdmissionForm: React.FC<StudentAdmissionFormProps> = ({ onNa
             </div>
             <div className="flex-1 min-w-0">
               <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-emerald-300">
-                Official Admission Application · BERMA
+                Official Admission Application · Babhandih
               </p>
               <h2 className="font-display text-2xl sm:text-3xl font-extrabold tracking-wide text-white mt-0.5 leading-tight">
                 {displaySchoolTitle}

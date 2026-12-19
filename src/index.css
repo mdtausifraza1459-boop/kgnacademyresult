@@ -42,7 +42,8 @@
 }
 
 @media print {
-  html, body, #root {
+  html, body, #root, #root > div, #root > div > div {
+    display: block !important;
     overflow: visible !important;
     background: #ffffff !important;
     color: #0f172a !important;
@@ -52,6 +53,7 @@
     padding: 0 !important;
     min-height: 0 !important;
     height: auto !important;
+    width: 100% !important;
   }
 
   .no-print {
@@ -59,6 +61,7 @@
   }
 
   .print-only-container {
+    display: block !important;
     margin: 0 !important;
     padding: 0 !important;
     width: 100% !important;
@@ -85,6 +88,11 @@
   .report-card-sheet:last-child {
     break-after: auto;
     page-break-after: auto;
+  }
+
+  .id-card-sheet {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }
 

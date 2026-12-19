@@ -5,12 +5,18 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileDown,
   KeyRound,
   Printer,
   RotateCcw,
   Search,
 } from 'lucide-react';
 import { apiRequest, downloadProtectedFile } from '../../lib/api';
+import {
+  downloadInstitutionalTablePdf,
+  printTableWithPdfFallback,
+  type InstitutionalTablePdfOptions,
+} from '../../lib/tablePdf';
 import { useAuth } from '../../context/AuthContext';
 import type { ClassRecord } from '../../types';
 import { ProtectedImage } from '../ProtectedImage';
@@ -74,6 +80,7 @@ export const StudentCredentialsModule: React.FC = () => {
   const [customResetTarget, setCustomResetTarget] = useState<StudentCredentialRow | null>(null);
   const [customNewPassword, setCustomNewPassword] = useState('');
   const [savingCustomReset, setSavingCustomReset] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const schoolLogoUrl = brand.hasCustomLogo
     ? `/api/media/school-logo?v=${brand.logoVersion}`
@@ -169,11 +176,85 @@ export const StudentCredentialsModule: React.FC = () => {
     return qs.toString();
   })();
 
+  const buildPdfOptions = (): InstitutionalTablePdfOptions => {
+    const selectedClassName = classFilter
+      ? classes.find((c) => String(c.id) === classFilter)?.name || 'Class'
+      : 'All Classes';
+    return {
+      title: `Official Student Portal Login List (${selectedClassName})`,
+      subtitle: 'Usernames & Passwords for KGN Academy Student Portal',
+      schoolAddress: brand.schoolAddress,
+      hasCustomLogo: brand.hasCustomLogo,
+      logoVersion: brand.logoVersion,
+      filename: `KGN_Academy_Student_User_Pass_${selectedClassName.replace(/[^a-z0-9]+/gi, '_')}.pdf`,
+      orientation: 'portrait',
+      columns: [
+        { header: 'Student Name', width: 46, align: 'left', bold: true },
+        { header: 'Class', width: 26, align: 'left' },
+        { header: 'Roll', width: 14, align: 'right' },
+        { header: 'Adm. No.', width: 22, align: 'left' },
+        { header: 'Username', width: 32, align: 'left', bold: true },
+        { header: 'Password', width: 32, align: 'left', bold: true },
+        { header: 'Status', width: 16, align: 'left' },
+      ],
+      rows: rows.map((r) => [
+        r.full_name,
+        `${r.class_name || '-'}${r.section_name ? ` - ${r.section_name}` : ''}`,
+        r.current_roll_number !== null ? String(r.current_roll_number) : '-',
+        r.admission_number,
+        { text: r.username, color: [11, 34, 57], bold: true },
+        r.password_display
+          ? {
+              text: showPasswords ? r.password_display : '********',
+              color: [21, 128, 61],
+              bold: true,
+            }
+          : r.password_status === 'CUSTOM_CHANGED'
+          ? 'Custom (Changed)'
+          : 'Pending',
+        {
+          text: r.status === 'ACTIVE' ? 'Active' : r.status,
+          color: r.status === 'ACTIVE' ? [4, 120, 87] : [100, 116, 139],
+        },
+      ]),
+    };
+  };
+
+  const handleSavePdf = async () => {
+    if (rows.length === 0 || exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      const filename = await downloadInstitutionalTablePdf(buildPdfOptions());
+      notify('success', `Saved ${filename}`);
+    } catch (err: unknown) {
+      notify('error', err instanceof Error ? err.message : 'Unable to generate PDF.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handlePrintList = async () => {
+    if (rows.length === 0 || exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      await printTableWithPdfFallback(buildPdfOptions(), (filename) => {
+        notify(
+          'info',
+          `Browser print dialog is blocked here — downloaded ${filename} so you can print or share it.`
+        );
+      });
+    } catch (err: unknown) {
+      notify('error', err instanceof Error ? err.message : 'Unable to print or download PDF.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <PageHeader
         title="Student User & Pass"
-        description="View all student lowercase login usernames and passwords, filter by class, print, or export CSV."
+        description="View all student lowercase login usernames and passwords, filter by class, print, or save PDF."
         actions={
           <>
             <button
@@ -197,9 +278,23 @@ export const StudentCredentialsModule: React.FC = () => {
               <Download className="w-3.5 h-3.5" />
               <span>Export CSV</span>
             </button>
-            <button type="button" onClick={() => window.print()} className={greenBtnClass}>
+            <button
+              type="button"
+              disabled={rows.length === 0 || exportingPdf}
+              onClick={handlePrintList}
+              className={secondaryBtnClass}
+            >
               <Printer className="w-3.5 h-3.5" />
-              <span>Print List</span>
+              <span>Print</span>
+            </button>
+            <button
+              type="button"
+              disabled={rows.length === 0 || exportingPdf}
+              onClick={handleSavePdf}
+              className={greenBtnClass}
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              <span>{exportingPdf ? 'Preparing PDF...' : 'Save PDF (A4)'}</span>
             </button>
           </>
         }
